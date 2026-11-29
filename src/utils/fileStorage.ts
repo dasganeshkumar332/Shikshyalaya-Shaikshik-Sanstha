@@ -22,12 +22,44 @@ function openFilesDb(): Promise<IDBDatabase> {
   });
 }
 
-export async function putStoredFile(key: string, dataUrl: string): Promise<void> {
+// In-memory registry mapping transient blob: object URLs created on upload to their source Blob/File
+const transientBlobMap = new Map<string, Blob>();
+// Cached live object URLs created when reading Blob records from IndexedDB
+const idbBlobUrlCache = new Map<string, string>();
+
+export function registerTransientBlob(blobUrl: string, blob: Blob): void {
+  transientBlobMap.set(blobUrl, blob);
+}
+
+export function createTransientBlobUrl(blob: Blob): string {
+  const url = URL.createObjectURL(blob);
+  transientBlobMap.set(url, blob);
+  return url;
+}
+
+export function getTransientBlob(blobUrl: string): Blob | undefined {
+  return transientBlobMap.get(blobUrl);
+}
+
+export function isRegisteredVideoBlob(blobUrl?: string): boolean {
+  if (!blobUrl || !blobUrl.startsWith('blob:')) return false;
+  const blob = transientBlobMap.get(blobUrl);
+  return Boolean(blob && blob.type.toLowerCase().startsWith('video/'));
+}
+
+export async function putStoredFile(key: string, value: string | Blob): Promise<void> {
   try {
+    if (value instanceof Blob) {
+      const oldUrl = idbBlobUrlCache.get(key);
+      if (oldUrl) {
+        URL.revokeObjectURL(oldUrl);
+        idbBlobUrlCache.delete(key);
+      }
+    }
     const db = await openFilesDb();
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(STORE_NAME, 'readwrite');
-      tx.objectStore(STORE_NAME).put(dataUrl, key);
+      tx.objectStore(STORE_NAME).put(value, key);
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
     });
@@ -42,7 +74,26 @@ export async function getStoredFile(key: string): Promise<string | null> {
     return await new Promise<string | null>((resolve, reject) => {
       const tx = db.transaction(STORE_NAME, 'readonly');
       const req = tx.objectStore(STORE_NAME).get(key);
-      req.onsuccess = () => resolve(typeof req.result === 'string' ? req.result : null);
+      req.onsuccess = () => {
+        const res = req.result;
+        if (typeof res === 'string') {
+          resolve(res);
+          return;
+        }
+        if (res instanceof Blob) {
+          const cached = idbBlobUrlCache.get(key);
+          if (cached) {
+            resolve(cached);
+            return;
+          }
+          const url = URL.createObjectURL(res);
+          transientBlobMap.set(url, res);
+          idbBlobUrlCache.set(key, url);
+          resolve(url);
+          return;
+        }
+        resolve(null);
+      };
       req.onerror = () => reject(req.error);
     });
   } catch (err) {
@@ -53,6 +104,12 @@ export async function getStoredFile(key: string): Promise<string | null> {
 
 export async function deleteStoredFile(key: string): Promise<void> {
   try {
+    const cached = idbBlobUrlCache.get(key);
+    if (cached) {
+      URL.revokeObjectURL(cached);
+      transientBlobMap.delete(cached);
+      idbBlobUrlCache.delete(key);
+    }
     const db = await openFilesDb();
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(STORE_NAME, 'readwrite');
@@ -63,6 +120,72 @@ export async function deleteStoredFile(key: string): Promise<void> {
   } catch (err) {
     console.warn('IndexedDB deleteStoredFile error:', err);
   }
+}
+
+export function isVideoFileName(fileName?: string): boolean {
+  if (!fileName) return false;
+  return /\.(mp4|m4v|webm|mov|mkv|avi|ogv|3gp|wmv|flv)(\?|#|$)/i.test(fileName.trim());
+}
+
+export function isExternalVideoUrl(url?: string): boolean {
+  if (!url) return false;
+  const trimmed = url.trim();
+  if (!trimmed) return false;
+  if (/^data:video\//i.test(trimmed)) return true;
+  if (isRegisteredVideoBlob(trimmed)) return true;
+  if (isVideoFileName(trimmed)) return true;
+  if (/(?:youtube\.com|youtu\.be|vimeo\.com|dailymotion\.com)/i.test(trimmed)) return true;
+  return false;
+}
+
+export function getVideoEmbedUrl(url?: string): { embedUrl: string; provider: string } | null {
+  if (!url) return null;
+  const trimmed = url.trim();
+  // YouTube watch / share / shorts / embed
+  const ytMatch = trimmed.match(
+    /(?:youtube\.com\/(?:watch\?(?:.*&)?v=|embed\/|shorts\/|live\/)|youtu\.be\/)([A-Za-z0-9_-]{6,})/i
+  );
+  if (ytMatch?.[1]) {
+    return {
+      embedUrl: `https://www.youtube.com/embed/${ytMatch[1]}?rel=0&modestbranding=1`,
+      provider: 'YouTube',
+    };
+  }
+  // Vimeo
+  const vimeoMatch = trimmed.match(/vimeo\.com\/(?:video\/)?(\d+)/i);
+  if (vimeoMatch?.[1]) {
+    return {
+      embedUrl: `https://player.vimeo.com/video/${vimeoMatch[1]}`,
+      provider: 'Vimeo',
+    };
+  }
+  // Google Drive preview link (for uploaded lecture videos hosted on Drive)
+  const driveMatch =
+    trimmed.match(/drive\.google\.com\/file\/d\/([A-Za-z0-9_-]+)/i) ||
+    trimmed.match(/drive\.google\.com\/open\?(?:.*&)?id=([A-Za-z0-9_-]+)/i);
+  if (driveMatch?.[1]) {
+    return {
+      embedUrl: `https://drive.google.com/file/d/${driveMatch[1]}/preview`,
+      provider: 'Google Drive',
+    };
+  }
+  return null;
+}
+
+export function isVideoMaterial(
+  material?: {
+    resourceType?: string;
+    fileName?: string;
+    attachmentName?: string;
+    downloadUrl?: string;
+  } | null,
+  resolvedUrl?: string
+): boolean {
+  if (!material && !resolvedUrl) return false;
+  if (material?.resourceType === 'Recorded Videos') return true;
+  if (isVideoFileName(material?.fileName) || isVideoFileName(material?.attachmentName)) return true;
+  if (isExternalVideoUrl(resolvedUrl) || isExternalVideoUrl(material?.downloadUrl)) return true;
+  return false;
 }
 
 /**
@@ -87,9 +210,47 @@ export function inferMimeType(bytes: Uint8Array, declaredMime: string, fileName?
     if (bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38) {
       return 'image/gif';
     }
+    // WebM / Matroska EBML header: 1A 45 DF A3
+    if (bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3) {
+      return (fileName || '').toLowerCase().endsWith('.mkv') ? 'video/x-matroska' : 'video/webm';
+    }
+    // Ogg: OggS
+    if (bytes[0] === 0x4f && bytes[1] === 0x67 && bytes[2] === 0x67 && bytes[3] === 0x53) {
+      return 'video/ogg';
+    }
+  }
+
+  if (bytes.length >= 12) {
+    // ISO Base Media File Format (MP4 / M4V / MOV): "ftyp" at offset 4..7
+    if (bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70) {
+      // QuickTime "qt  " brand vs MP4
+      if (bytes[8] === 0x71 && bytes[9] === 0x74 && bytes[10] === 0x20 && bytes[11] === 0x20) {
+        return 'video/quicktime';
+      }
+      return 'video/mp4';
+    }
+    // AVI: "RIFF"...."AVI "
+    if (
+      bytes[0] === 0x52 &&
+      bytes[1] === 0x49 &&
+      bytes[2] === 0x46 &&
+      bytes[3] === 0x46 &&
+      bytes[8] === 0x41 &&
+      bytes[9] === 0x56 &&
+      bytes[10] === 0x49
+    ) {
+      return 'video/x-msvideo';
+    }
   }
 
   const lower = (fileName || '').toLowerCase();
+  if (lower.endsWith('.mp4') || lower.endsWith('.m4v')) return 'video/mp4';
+  if (lower.endsWith('.webm')) return 'video/webm';
+  if (lower.endsWith('.mov')) return 'video/quicktime';
+  if (lower.endsWith('.mkv')) return 'video/x-matroska';
+  if (lower.endsWith('.avi')) return 'video/x-msvideo';
+  if (lower.endsWith('.ogv')) return 'video/ogg';
+  if (lower.endsWith('.3gp')) return 'video/3gpp';
   if (lower.endsWith('.pdf')) return 'application/pdf';
   if (lower.endsWith('.png')) return 'image/png';
   if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
@@ -140,8 +301,8 @@ export function dataUrlToUint8Array(
 }
 
 /**
- * Converts a base64 data: URL into a real Blob Object URL so large PDFs/files
- * preview and download reliably without browser data-URL length limits.
+ * Converts a base64 data: URL into a real Blob Object URL so large PDFs/videos/files
+ * preview and stream reliably without browser data-URL length limits.
  */
 export function dataUrlToBlobUrl(dataUrl: string, fileName?: string): { url: string; revoke: boolean; mimeType?: string } {
   if (!dataUrl || !dataUrl.startsWith('data:')) {

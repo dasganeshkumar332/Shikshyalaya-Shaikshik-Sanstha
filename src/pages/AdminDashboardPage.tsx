@@ -59,10 +59,18 @@ import {
   Mail,
   KeyRound,
   EyeOff,
+  Video,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { INITIAL_COURSES } from '../data/initialData';
-import { triggerFileDownload, IDB_MARKER } from '../utils/fileStorage';
+import {
+  triggerFileDownload,
+  IDB_MARKER,
+  createTransientBlobUrl,
+  isVideoMaterial,
+  isVideoFileName,
+  isExternalVideoUrl,
+} from '../utils/fileStorage';
 import { DocumentViewerModal } from '../components/common/DocumentViewerModal';
 import { sortByDate, DateSortOrder } from '../utils/dateSort';
 import { normalizeMobileNumber } from '../utils/phone';
@@ -234,6 +242,10 @@ export const AdminDashboardPage: React.FC = () => {
   };
 
   const handleAdminDownloadMaterial = async (mat: StudyMaterial) => {
+    if (isVideoMaterial(mat)) {
+      await handleOpenMaterialPreview(mat);
+      return;
+    }
     const resolved = await resolveMaterialUrl(mat);
     const downloadName =
       mat.fileName ||
@@ -4017,14 +4029,18 @@ export const AdminDashboardPage: React.FC = () => {
                 { getId: (m) => m.id }
               ).map((m) => {
                 const hasAttachment = Boolean(m.downloadUrl);
+                const isVideo = isVideoMaterial(m);
                 const displayFileName =
-                  m.fileName || m.attachmentName || (hasAttachment ? 'Attached_Resource.pdf' : '');
+                  m.fileName ||
+                  m.attachmentName ||
+                  (hasAttachment ? (isVideo ? 'Lecture_Video.mp4' : 'Attached_Resource.pdf') : '');
                 const isPdfFile =
-                  displayFileName.toLowerCase().endsWith('.pdf') ||
-                  m.resourceType === 'PDF Notes' ||
-                  m.resourceType === 'Past Papers' ||
-                  m.resourceType === 'Model Question Papers' ||
-                  m.resourceType === 'Assignments';
+                  !isVideo &&
+                  (displayFileName.toLowerCase().endsWith('.pdf') ||
+                    m.resourceType === 'PDF Notes' ||
+                    m.resourceType === 'Past Papers' ||
+                    m.resourceType === 'Model Question Papers' ||
+                    m.resourceType === 'Assignments');
                 return (
                   <div
                     key={m.id}
@@ -4033,16 +4049,22 @@ export const AdminDashboardPage: React.FC = () => {
                     <div className="flex items-start gap-3.5 min-w-0 flex-1">
                       <div
                         className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border ${
-                          isPdfFile
+                          isVideo
+                            ? 'bg-purple-50 text-purple-700 border-purple-200'
+                            : isPdfFile
                             ? 'bg-rose-50 text-rose-600 border-rose-200'
                             : 'bg-blue-50 text-blue-700 border-blue-200'
                         }`}
                       >
-                        <FileText className="w-5 h-5" />
+                        {isVideo ? <Video className="w-5 h-5" /> : <FileText className="w-5 h-5" />}
                       </div>
                       <div className="min-w-0 flex-1 space-y-1">
                         <div className="flex items-center gap-2 flex-wrap">
-                          <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-blue-50 text-blue-800">
+                          <span
+                            className={`text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded ${
+                              isVideo ? 'bg-purple-100 text-purple-900' : 'bg-blue-50 text-blue-800'
+                            }`}
+                          >
                             {m.resourceType}
                           </span>
                           <span
@@ -4079,11 +4101,12 @@ export const AdminDashboardPage: React.FC = () => {
                         )}
                         {hasAttachment ? (
                           <p className="text-[11px] text-emerald-800 font-semibold truncate">
-                            Attached File: {displayFileName}
+                            {isVideo ? 'Attached Video (View Only): ' : 'Attached File: '}
+                            {displayFileName}
                           </p>
                         ) : (
                           <div className="flex items-center gap-2 text-[11px] text-slate-500">
-                            <span>No PDF file uploaded (Summary Note only)</span>
+                            <span>{isVideo ? 'No video uploaded yet' : 'No PDF file uploaded (Summary Note only)'}</span>
                             <button
                               type="button"
                               onClick={() => {
@@ -4092,7 +4115,7 @@ export const AdminDashboardPage: React.FC = () => {
                               }}
                               className="text-blue-700 font-bold hover:underline cursor-pointer"
                             >
-                              Upload PDF &rarr;
+                              {isVideo ? 'Upload Video →' : 'Upload PDF →'}
                             </button>
                           </div>
                         )}
@@ -4101,24 +4124,35 @@ export const AdminDashboardPage: React.FC = () => {
 
                     <div className="flex flex-wrap items-center justify-between lg:justify-end gap-2 shrink-0 pt-2 lg:pt-0 border-t lg:border-t-0 border-slate-100">
                       {hasAttachment && (
-                        <>
+                        isVideo ? (
                           <button
                             type="button"
                             onClick={() => handleOpenMaterialPreview(m)}
-                            className="px-3 py-1.5 rounded-xl text-xs font-bold text-[#12315A] bg-white border border-slate-200 hover:bg-blue-50 transition-colors flex items-center gap-1 cursor-pointer"
+                            className="px-3.5 py-1.5 rounded-xl text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 transition-colors flex items-center gap-1.5 cursor-pointer shadow-xs"
                           >
-                            <Eye className="w-3.5 h-3.5 text-blue-700" />
-                            <span>View</span>
+                            <Play className="w-3.5 h-3.5 fill-current" />
+                            <span>Watch Video</span>
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => handleAdminDownloadMaterial(m)}
-                            className="px-3 py-1.5 rounded-xl text-xs font-bold text-white bg-[#12315A] hover:bg-blue-900 transition-colors flex items-center gap-1 cursor-pointer"
-                          >
-                            <Download className="w-3.5 h-3.5 text-amber-400" />
-                            <span>Download</span>
-                          </button>
-                        </>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => handleOpenMaterialPreview(m)}
+                              className="px-3 py-1.5 rounded-xl text-xs font-bold text-[#12315A] bg-white border border-slate-200 hover:bg-blue-50 transition-colors flex items-center gap-1 cursor-pointer"
+                            >
+                              <Eye className="w-3.5 h-3.5 text-blue-700" />
+                              <span>View</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleAdminDownloadMaterial(m)}
+                              className="px-3 py-1.5 rounded-xl text-xs font-bold text-white bg-[#12315A] hover:bg-blue-900 transition-colors flex items-center gap-1 cursor-pointer"
+                            >
+                              <Download className="w-3.5 h-3.5 text-amber-400" />
+                              <span>Download</span>
+                            </button>
+                          </>
+                        )
                       )}
                       <button
                         onClick={() => {
@@ -4183,7 +4217,12 @@ export const AdminDashboardPage: React.FC = () => {
           material={previewMaterial.mat}
           sourceUrl={previewMaterial.sourceUrl}
           onClose={closePreviewMaterial}
-          onDownload={() => handleAdminDownloadMaterial(previewMaterial.mat)}
+          allowDownload={!isVideoMaterial(previewMaterial.mat, previewMaterial.sourceUrl)}
+          onDownload={
+            isVideoMaterial(previewMaterial.mat, previewMaterial.sourceUrl)
+              ? undefined
+              : () => handleAdminDownloadMaterial(previewMaterial.mat)
+          }
         />
       )}
 
@@ -8279,11 +8318,12 @@ interface UniversalFileUploaderProps {
   currentUrl?: string;
   currentFileName?: string;
   currentFileSize?: string;
+  allowVideo?: boolean;
   onFileSelect: (fileData: {
     dataUrl: string;
     fileName: string;
     fileSize: string;
-    fileType: 'pdf' | 'word' | 'image' | 'other';
+    fileType: 'pdf' | 'word' | 'image' | 'video' | 'other';
   }) => void;
   onClear: () => void;
   onManualUrlChange?: (url: string) => void;
@@ -8295,6 +8335,7 @@ const UniversalFileUploader: React.FC<UniversalFileUploaderProps> = ({
   currentUrl,
   currentFileName,
   currentFileSize,
+  allowVideo = false,
   onFileSelect,
   onClear,
   onManualUrlChange,
@@ -8302,21 +8343,30 @@ const UniversalFileUploader: React.FC<UniversalFileUploaderProps> = ({
   const [isDragOver, setIsDragOver] = useState(false);
   const [showManualUrl, setShowManualUrl] = useState(false);
   const [manualUrlInput, setManualUrlInput] = useState(
-    currentUrl && !currentUrl.startsWith('data:') && currentUrl !== IDB_MARKER ? currentUrl : ''
+    currentUrl && !currentUrl.startsWith('data:') && !currentUrl.startsWith('blob:') && currentUrl !== IDB_MARKER ? currentUrl : ''
   );
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
 
+  const isVideo =
+    (currentFileName && isVideoFileName(currentFileName)) ||
+    (currentUrl && isExternalVideoUrl(currentUrl));
+
   const isImage =
-    (currentFileName && /\.(png|jpe?g|webp|gif|svg)$/i.test(currentFileName)) ||
-    (currentUrl && currentUrl.startsWith('data:image/'));
+    !isVideo &&
+    ((currentFileName && /\.(png|jpe?g|webp|gif|svg)$/i.test(currentFileName)) ||
+      (currentUrl && currentUrl.startsWith('data:image/')));
 
   const isWord =
-    (currentFileName && /\.(docx?|rtf)$/i.test(currentFileName)) ||
-    (currentUrl && currentUrl.includes('wordprocessingml'));
+    !isVideo &&
+    ((currentFileName && /\.(docx?|rtf)$/i.test(currentFileName)) ||
+      (currentUrl && currentUrl.includes('wordprocessingml')));
 
   const isPdf =
-    (currentFileName && /\.pdf$/i.test(currentFileName)) ||
-    (currentUrl && currentUrl.startsWith('data:application/pdf'));
+    !isVideo &&
+    !isImage &&
+    !isWord &&
+    ((currentFileName && /\.pdf$/i.test(currentFileName)) ||
+      (currentUrl && currentUrl.startsWith('data:application/pdf')));
 
   const handleProcessFile = (file: File) => {
     const formattedSize =
@@ -8324,9 +8374,11 @@ const UniversalFileUploader: React.FC<UniversalFileUploaderProps> = ({
         ? `${(file.size / (1024 * 1024)).toFixed(1)} MB`
         : `${Math.round(file.size / 1024)} KB`;
 
-    let fileType: 'pdf' | 'word' | 'image' | 'other' = 'other';
+    let fileType: 'pdf' | 'word' | 'image' | 'video' | 'other' = 'other';
     const nameLower = file.name.toLowerCase();
-    if (file.type === 'application/pdf' || nameLower.endsWith('.pdf')) {
+    if (file.type.startsWith('video/') || isVideoFileName(nameLower)) {
+      fileType = 'video';
+    } else if (file.type === 'application/pdf' || nameLower.endsWith('.pdf')) {
       fileType = 'pdf';
     } else if (
       file.type.includes('word') ||
@@ -8334,8 +8386,20 @@ const UniversalFileUploader: React.FC<UniversalFileUploaderProps> = ({
       nameLower.endsWith('.doc')
     ) {
       fileType = 'word';
-    } else if (file.type.startsWith('image/') || /\.(png|jpe?g|webp)$/i.test(nameLower)) {
+    } else if (file.type.startsWith('image/') || /\.(png|jpe?g|webp|gif)$/i.test(nameLower)) {
       fileType = 'image';
+    }
+
+    // Store large files and videos (>4 MB) directly as IndexedDB-backed Blob URLs to prevent freezes and memory limits
+    if ((fileType === 'video' && file.size > 4 * 1024 * 1024) || file.size > 12 * 1024 * 1024) {
+      const blobUrl = createTransientBlobUrl(file);
+      onFileSelect({
+        dataUrl: blobUrl,
+        fileName: file.name,
+        fileSize: formattedSize,
+        fileType,
+      });
+      return;
     }
 
     const reader = new FileReader();
@@ -8371,7 +8435,11 @@ const UniversalFileUploader: React.FC<UniversalFileUploaderProps> = ({
         <div className="space-y-1.5">
           <input
             type="url"
-            placeholder="https://example.com/question-paper.pdf or Google Drive link"
+            placeholder={
+              allowVideo
+                ? 'https://youtube.com/watch?v=... or direct .mp4 / PDF / Google Drive link'
+                : 'https://example.com/question-paper.pdf or Google Drive link'
+            }
             value={manualUrlInput}
             onChange={(e) => {
               setManualUrlInput(e.target.value);
@@ -8380,27 +8448,52 @@ const UniversalFileUploader: React.FC<UniversalFileUploaderProps> = ({
             className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-mono bg-white focus:outline-none focus:ring-2 focus:ring-blue-500"
           />
           <p className="text-[11px] text-slate-400">
-            Paste a public Google Drive, Dropbox, or web URL if the file is already hosted online.
+            {allowVideo
+              ? 'Paste a YouTube, Vimeo, Google Drive, direct .mp4 video URL, or hosted document URL.'
+              : 'Paste a public Google Drive, Dropbox, or web URL if the file is already hosted online.'}
           </p>
         </div>
       ) : currentUrl || currentFileName ? (
         <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             {isImage ? (
-              <div className="w-12 h-12 rounded-xl overflow-hidden bg-slate-100 border border-slate-200 shrink-0">
-                <img
-                  src={currentUrl}
-                  alt={currentFileName || 'Uploaded image'}
-                  className="w-full h-full object-cover"
-                />
+              <div className="w-12 h-12 rounded-xl overflow-hidden bg-slate-100 border border-slate-200 shrink-0 flex items-center justify-center">
+                {currentUrl && currentUrl !== IDB_MARKER ? (
+                  <img
+                    src={currentUrl}
+                    alt={currentFileName || 'Uploaded image'}
+                    className="w-full h-full object-cover"
+                  />
+                ) : (
+                  <ImageIcon className="w-5 h-5 text-purple-600" />
+                )}
+              </div>
+            ) : isVideo ? (
+              <div className="w-12 h-12 rounded-xl overflow-hidden bg-slate-900 text-rose-400 flex items-center justify-center shrink-0 font-bold text-[10px] border border-slate-700">
+                {currentUrl &&
+                currentUrl !== IDB_MARKER &&
+                (currentUrl.startsWith('blob:') || currentUrl.startsWith('data:video/')) ? (
+                  <video
+                    src={currentUrl}
+                    muted
+                    playsInline
+                    className="w-full h-full object-cover"
+                  />
+                ) : (
+                  <Video className="w-5 h-5" />
+                )}
               </div>
             ) : isWord ? (
               <div className="w-12 h-12 rounded-xl bg-blue-100 text-blue-700 flex items-center justify-center shrink-0 font-bold text-xs border border-blue-200">
                 DOCX
               </div>
-            ) : (
+            ) : isPdf ? (
               <div className="w-12 h-12 rounded-xl bg-rose-100 text-rose-700 flex items-center justify-center shrink-0 font-bold text-xs border border-rose-200">
                 PDF
+              </div>
+            ) : (
+              <div className="w-12 h-12 rounded-xl bg-slate-200 text-slate-700 flex items-center justify-center shrink-0 font-bold text-xs border border-slate-300">
+                FILE
               </div>
             )}
 
@@ -8410,12 +8503,24 @@ const UniversalFileUploader: React.FC<UniversalFileUploaderProps> = ({
                   className={`text-[10px] font-bold px-2 py-0.5 rounded ${
                     isImage
                       ? 'bg-purple-100 text-purple-800'
+                      : isVideo
+                      ? 'bg-violet-100 text-violet-900'
                       : isWord
                       ? 'bg-blue-100 text-blue-800'
-                      : 'bg-rose-100 text-rose-800'
+                      : isPdf
+                      ? 'bg-rose-100 text-rose-800'
+                      : 'bg-slate-200 text-slate-800'
                   }`}
                 >
-                  {isImage ? 'Image' : isWord ? 'Word Document' : 'PDF Document'}
+                  {isImage
+                    ? 'Image'
+                    : isVideo
+                    ? 'Video File (View Only)'
+                    : isWord
+                    ? 'Word Document'
+                    : isPdf
+                    ? 'PDF Document'
+                    : 'Attached File'}
                 </span>
                 <span className="text-[11px] text-emerald-700 font-bold flex items-center gap-1">
                   <CheckCircle2 className="w-3 h-3 text-emerald-600" />
@@ -8423,7 +8528,7 @@ const UniversalFileUploader: React.FC<UniversalFileUploaderProps> = ({
                 </span>
               </div>
               <p className="font-bold text-slate-900 text-xs truncate max-w-xs sm:max-w-md mt-0.5">
-                {currentFileName || 'Uploaded_Document'}
+                {currentFileName || (isVideo ? 'Uploaded_Video.mp4' : 'Uploaded_Document')}
               </p>
               {currentFileSize && (
                 <p className="text-[11px] text-slate-400 font-mono">{currentFileSize}</p>
@@ -8488,7 +8593,11 @@ const UniversalFileUploader: React.FC<UniversalFileUploaderProps> = ({
       <input
         ref={fileInputRef}
         type="file"
-        accept=".pdf,.doc,.docx,.png,.jpg,.jpeg,.webp,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,image/*"
+        accept={
+          allowVideo
+            ? '.pdf,.doc,.docx,.png,.jpg,.jpeg,.webp,.mp4,.webm,.mov,.m4v,.mkv,.avi,.ogv,video/*,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,image/*'
+            : '.pdf,.doc,.docx,.png,.jpg,.jpeg,.webp,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,image/*'
+        }
         onChange={(e) => {
           const file = e.target.files?.[0];
           if (file) handleProcessFile(file);
@@ -8665,7 +8774,13 @@ const MaterialEditModal: React.FC<{
     material?.downloadUrl && material.downloadUrl !== IDB_MARKER ? material.downloadUrl : material?.downloadUrl || ''
   );
   const [uploadedFileName, setUploadedFileName] = useState<string>(
-    material?.fileName || material?.attachmentName || (material?.downloadUrl ? 'Study_Material.pdf' : '')
+    material?.fileName ||
+      material?.attachmentName ||
+      (material?.downloadUrl
+        ? material.resourceType === 'Recorded Videos'
+          ? 'Lecture_Video.mp4'
+          : 'Study_Material.pdf'
+        : '')
   );
   const [uploadedFileSize, setUploadedFileSize] = useState<string>(material?.fileSize || '');
   const [resourceType, setResourceType] = useState<string>(material?.resourceType || 'PDF Notes');
@@ -8686,7 +8801,7 @@ const MaterialEditModal: React.FC<{
         <div>
           <h3 className="text-lg font-bold text-[#12315A] flex items-center gap-2">
             <BookOpen className="w-5 h-5 text-blue-600" />
-            <span>{material ? 'Edit Study Material' : 'Add Study Material / Question Paper'}</span>
+            <span>{material ? 'Edit Study Material' : 'Add Study Material / Video / Question Paper'}</span>
           </h3>
           <p className="text-xs text-slate-500 mt-0.5">
             Select program, semester, subject, target batch, and assigned faculty before uploading.
@@ -8696,10 +8811,14 @@ const MaterialEditModal: React.FC<{
         {/* File Upload Zone */}
         <div className="p-3.5 bg-slate-50/80 rounded-2xl border border-slate-200">
           <UniversalFileUploader
-            label="Upload Resource File (PDF, Word, or Image)"
-            acceptTypesLabel="Supports PDF (.pdf), Word (.doc, .docx), and Image (.jpg, .png, .webp)"
+            label="Upload Resource File (Video, PDF, Word, or Image)"
+            acceptTypesLabel="Supports Video (.mp4, .webm, .mov, .mkv), PDF (.pdf), Word (.doc, .docx), Image (.jpg, .png)"
+            allowVideo={true}
             currentUrl={fileDataUrl}
-            currentFileName={uploadedFileName}
+            currentFileName={
+              uploadedFileName ||
+              (resourceType === 'Recorded Videos' && fileDataUrl ? 'Lecture_Video.mp4' : '')
+            }
             currentFileSize={uploadedFileSize}
             onFileSelect={({ dataUrl, fileName, fileSize, fileType }) => {
               setFileDataUrl(dataUrl);
@@ -8715,8 +8834,10 @@ const MaterialEditModal: React.FC<{
                 setTitle(cleanName);
               }
 
-              // Auto-adjust resource type based on file extension
-              if (fileType === 'word') {
+              // Auto-adjust resource type based on detected file type
+              if (fileType === 'video') {
+                setResourceType('Recorded Videos');
+              } else if (fileType === 'word') {
                 setResourceType('Word Document / Notes');
               } else if (fileType === 'image') {
                 setResourceType('Image / Handwritten Solutions');
@@ -8731,8 +8852,15 @@ const MaterialEditModal: React.FC<{
             }}
             onManualUrlChange={(url) => {
               setFileDataUrl(url);
-              if (url && !uploadedFileName) {
-                setUploadedFileName('Online_Resource.pdf');
+              if (url) {
+                if (isExternalVideoUrl(url)) {
+                  setResourceType('Recorded Videos');
+                  if (!uploadedFileName || uploadedFileName === 'Online_Resource.pdf') {
+                    setUploadedFileName('Online_Video_Lecture.mp4');
+                  }
+                } else if (!uploadedFileName) {
+                  setUploadedFileName('Online_Resource.pdf');
+                }
               }
             }}
           />
@@ -9013,7 +9141,7 @@ const MaterialEditModal: React.FC<{
                 return;
               }
               if (!fileDataUrl && !material?.downloadUrl) {
-                setFormError('Please upload a PDF, Word, or Image file (or enter a link) before saving.');
+                setFormError('Please upload a Video, PDF, Word, or Image file (or enter a link) before saving.');
                 return;
               }
 
@@ -9030,6 +9158,14 @@ const MaterialEditModal: React.FC<{
                   ? customTeacherName.trim() || undefined
                   : chosenTeacherObj?.name || undefined;
 
+              const isVideoUpload =
+                resourceType === 'Recorded Videos' ||
+                isVideoFileName(uploadedFileName) ||
+                isExternalVideoUrl(fileDataUrl);
+              const fallbackFileName = isVideoUpload
+                ? `${title.trim().replace(/\s+/g, '_') || 'Lecture_Video'}.mp4`
+                : 'Resource_Document.pdf';
+
               onSave({
                 title: title.trim(),
                 courseSlug,
@@ -9037,16 +9173,16 @@ const MaterialEditModal: React.FC<{
                 board: selectedCourse?.board || 'Board',
                 subject: effectiveSubject.trim(),
                 semesterOrYear: effectiveSemester.trim(),
-                resourceType: resourceType as any,
+                resourceType: (isVideoUpload ? 'Recorded Videos' : resourceType) as any,
                 accessLevel: accessLevel as any,
                 batchId: chosenBatch ? chosenBatch.id : 'ALL',
                 batchName: chosenBatch ? chosenBatch.name || chosenBatch.title : undefined,
                 teacherId: chosenTeacherObj?.id || undefined,
                 teacherName: resolvedTeacherName,
                 downloadUrl: fileDataUrl || material?.downloadUrl,
-                fileName: uploadedFileName || material?.fileName || 'Resource_Document.pdf',
-                attachmentName: uploadedFileName || material?.attachmentName || 'Resource_Document.pdf',
-                fileSize: uploadedFileSize || material?.fileSize || '2.4 MB',
+                fileName: uploadedFileName || material?.fileName || fallbackFileName,
+                attachmentName: uploadedFileName || material?.attachmentName || fallbackFileName,
+                fileSize: uploadedFileSize || material?.fileSize || (isVideoUpload ? 'Video Lecture' : '2.4 MB'),
                 uploadDate: new Date().toISOString().slice(0, 10),
                 description: description.trim(),
                 published: true,

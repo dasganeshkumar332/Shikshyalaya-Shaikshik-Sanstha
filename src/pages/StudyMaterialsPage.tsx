@@ -20,7 +20,6 @@ import {
   ShieldCheck,
   AlertCircle,
   GraduationCap,
-  Pause,
   Eye,
   ArrowUpDown,
   Users,
@@ -29,7 +28,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { StudyMaterial, Course } from '../types';
-import { triggerFileDownload } from '../utils/fileStorage';
+import { triggerFileDownload, isVideoMaterial } from '../utils/fileStorage';
 import { DocumentViewerModal } from '../components/common/DocumentViewerModal';
 import { sortByDate, DateSortOrder } from '../utils/dateSort';
 
@@ -69,7 +68,6 @@ export const StudyMaterialsPage: React.FC = () => {
   const [filterEnrolledOnly, setFilterEnrolledOnly] = useState(false);
   const [dateSortOrder, setDateSortOrder] = useState<DateSortOrder>('desc');
   const [activeVideoModal, setActiveVideoModal] = useState<StudyMaterial | null>(null);
-  const [isPlayingVideo, setIsPlayingVideo] = useState(false);
   const [restrictedMaterial, setRestrictedMaterial] = useState<StudyMaterial | null>(null);
   const [downloadSuccessModal, setDownloadSuccessModal] = useState<StudyMaterial | null>(null);
   const [previewResource, setPreviewResource] = useState<{
@@ -524,6 +522,10 @@ export const StudyMaterialsPage: React.FC = () => {
       setRestrictedMaterial(material);
       return;
     }
+    if (isVideoMaterial(material)) {
+      void handleOpenVideo(material);
+      return;
+    }
     setDownloadSuccessModal(material);
   };
 
@@ -537,7 +539,11 @@ export const StudyMaterialsPage: React.FC = () => {
 
     const resolvedUrl = await resolveMaterialUrl(material);
     if (!resolvedUrl) {
-      setDownloadSuccessModal(material);
+      if (isVideoMaterial(material)) {
+        setActiveVideoModal(material);
+      } else {
+        setDownloadSuccessModal(material);
+      }
       return;
     }
     setPreviewResource({ mat: material, sourceUrl: resolvedUrl });
@@ -547,15 +553,19 @@ export const StudyMaterialsPage: React.FC = () => {
     setPreviewResource(null);
   };
 
-  const handleOpenVideo = (material: StudyMaterial) => {
+  const handleOpenVideo = async (material: StudyMaterial) => {
     const isAllowed = isMaterialAccessibleToUser(material);
 
     if (!isAllowed) {
       setRestrictedMaterial(material);
       return;
     }
-    setIsPlayingVideo(false);
-    setActiveVideoModal(material);
+    const resolvedUrl = await resolveMaterialUrl(material);
+    if (!resolvedUrl) {
+      setActiveVideoModal(material);
+      return;
+    }
+    setPreviewResource({ mat: material, sourceUrl: resolvedUrl });
   };
 
   const resetAllFilters = () => {
@@ -1349,12 +1359,13 @@ export const StudyMaterialsPage: React.FC = () => {
                     isCourseEnrolled &&
                     !isSubjectAllowed;
 
+                  const isVideo = isVideoMaterial(mat);
                   return (
                     <div
                       key={mat.id}
                       className={`p-4 sm:p-5 transition-colors flex flex-col lg:flex-row lg:items-center justify-between gap-4 ${
                         hasAccess
-                          ? mat.resourceType === 'Recorded Videos'
+                          ? isVideo
                             ? 'hover:bg-rose-50/30'
                             : 'hover:bg-blue-50/30'
                           : isBatchRestricted
@@ -1367,12 +1378,12 @@ export const StudyMaterialsPage: React.FC = () => {
                       <div className="flex items-start gap-3.5 min-w-0 flex-1">
                         <div
                           className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border ${
-                            mat.resourceType === 'Recorded Videos'
+                            isVideo
                               ? 'bg-rose-50 text-rose-600 border-rose-200'
                               : 'bg-blue-50 text-[#12315A] border-blue-200'
                           }`}
                         >
-                          {mat.resourceType === 'Recorded Videos' ? (
+                          {isVideo ? (
                             <Video className="w-5 h-5" />
                           ) : (
                             <FileText className="w-5 h-5" />
@@ -1383,7 +1394,7 @@ export const StudyMaterialsPage: React.FC = () => {
                           <div className="flex items-center gap-1.5 flex-wrap">
                             <span
                               className={`text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded flex items-center gap-1 ${
-                                mat.resourceType === 'Recorded Videos'
+                                isVideo
                                   ? 'bg-rose-100 text-rose-800 font-extrabold border border-rose-200'
                                   : 'bg-blue-50 text-blue-800'
                               }`}
@@ -1514,8 +1525,9 @@ export const StudyMaterialsPage: React.FC = () => {
                         </span>
 
                         {hasAccess ? (
-                          mat.resourceType === 'Recorded Videos' ? (
+                          isVideo ? (
                             <button
+                              type="button"
                               onClick={() => handleOpenVideo(mat)}
                               className="px-3.5 py-2 rounded-xl text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 transition-colors flex items-center gap-1.5 shadow-sm cursor-pointer"
                             >
@@ -1578,116 +1590,44 @@ export const StudyMaterialsPage: React.FC = () => {
         )}
       </div>
 
-      {/* Video Lecture Player Modal */}
+      {/* Unavailable Video Info Modal (when admin did not attach a video file/URL yet) */}
       {activeVideoModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-md animate-fadeIn">
-          <div className="bg-slate-900 text-white rounded-3xl max-w-3xl w-full overflow-hidden shadow-2xl border border-slate-700 relative space-y-0">
-            {/* Top Bar */}
-            <div className="p-4 sm:p-5 border-b border-slate-800 flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <span className="px-2.5 py-0.5 rounded bg-rose-600 text-white font-bold text-[10px] uppercase tracking-wider flex items-center gap-1">
-                  <Video className="w-3 h-3" />
-                  <span>Recorded Video Lecture</span>
-                </span>
-                <span className="text-xs text-slate-400 font-medium truncate">
-                  {activeVideoModal.courseName} • {activeVideoModal.subject} • {activeVideoModal.semesterOrYear}
-                </span>
+          <div className="bg-slate-900 text-white rounded-3xl max-w-lg w-full overflow-hidden shadow-2xl border border-slate-700 p-6 space-y-4 relative">
+            <button
+              onClick={() => setActiveVideoModal(null)}
+              className="absolute top-4 right-4 p-1.5 rounded-full text-slate-400 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer"
+              aria-label="Close video dialog"
+            >
+              <X className="w-5 h-5" />
+            </button>
+            <div className="flex items-center gap-3">
+              <div className="w-11 h-11 rounded-2xl bg-rose-500/20 text-rose-400 flex items-center justify-center shrink-0 border border-rose-500/30">
+                <Video className="w-5 h-5" />
               </div>
-              <button
-                onClick={() => setActiveVideoModal(null)}
-                className="p-1.5 rounded-full text-slate-400 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer"
-                aria-label="Close video player"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            {/* Video Player Display Screen */}
-            <div className="relative aspect-video bg-black flex items-center justify-center group overflow-hidden">
-              <div className="absolute inset-0 bg-gradient-to-t from-slate-950/80 via-transparent to-transparent pointer-events-none" />
-
-              {/* Background Video Visual */}
-              <img
-                src="https://images.unsplash.com/photo-1524178232363-1fb2b075b655?auto=format&fit=crop&w=1200&q=80"
-                alt={activeVideoModal.title}
-                className="w-full h-full object-cover opacity-60"
-              />
-
-              {/* Play Button Overlay */}
-              <div className="relative z-10 text-center space-y-3 p-4">
-                <button
-                  onClick={() => setIsPlayingVideo(!isPlayingVideo)}
-                  className={`w-16 h-16 rounded-full flex items-center justify-center mx-auto shadow-2xl hover:scale-110 transition-transform cursor-pointer ${
-                    isPlayingVideo
-                      ? 'bg-emerald-600 hover:bg-emerald-500 text-white animate-pulse'
-                      : 'bg-rose-600 hover:bg-rose-500 text-white'
-                  }`}
-                  aria-label={isPlayingVideo ? 'Pause Lecture' : 'Play Lecture'}
-                >
-                  {isPlayingVideo ? (
-                    <Pause className="w-8 h-8 fill-current" />
-                  ) : (
-                    <Play className="w-8 h-8 fill-current ml-1" />
-                  )}
-                </button>
-                <div>
-                  <h4 className="text-base sm:text-lg font-bold text-white max-w-xl mx-auto drop-shadow-md">
-                    {activeVideoModal.title}
-                  </h4>
-                  <p className="text-xs text-slate-300 drop-shadow">
-                    Duration: {activeVideoModal.fileSize} • Shikshyalaya Faculty Lecture
-                  </p>
-                  <p className="text-[11px] font-semibold text-emerald-400 mt-1">
-                    {isPlayingVideo ? '● Streaming live in 1080p HD' : 'Click to start video lecture stream'}
-                  </p>
-                </div>
-              </div>
-
-              {/* Bottom Video Controls Simulation Bar */}
-              <div className="absolute bottom-0 left-0 right-0 p-3 bg-gradient-to-t from-black/90 to-transparent flex items-center justify-between text-xs text-slate-300">
-                <div className="flex items-center gap-3">
-                  <button onClick={() => setIsPlayingVideo(!isPlayingVideo)} className="cursor-pointer">
-                    {isPlayingVideo ? <Pause className="w-4 h-4 fill-current text-emerald-400" /> : <Play className="w-4 h-4 fill-current text-white" />}
-                  </button>
-                  <span>{isPlayingVideo ? '04:15' : '00:00'} / {activeVideoModal.fileSize.replace(/[^0-9]/g, '')}:00</span>
-                </div>
-                <div className="flex items-center gap-3 font-semibold text-[11px]">
-                  <span className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">1080p HD</span>
-                  <span>1.0x Speed</span>
-                </div>
+              <div>
+                <span className="text-[10px] font-bold uppercase tracking-wider text-rose-300">
+                  Recorded Video Lecture • View Only
+                </span>
+                <h4 className="text-base font-bold text-white leading-snug">{activeVideoModal.title}</h4>
               </div>
             </div>
-
-            {/* Description & Notes Download */}
-            <div className="p-6 bg-slate-900 space-y-3">
-              <h4 className="text-sm font-bold text-white">Lecture Overview & Key Concepts:</h4>
-              <p className="text-xs text-slate-300 leading-relaxed">
-                {activeVideoModal.description}
+            <div className="p-4 rounded-2xl bg-slate-800/80 border border-slate-700 text-xs text-slate-300 space-y-2">
+              <p className="font-semibold text-amber-300">
+                Video stream is not available in this browser yet.
               </p>
-              <div className="pt-2 flex flex-wrap items-center justify-between gap-3 text-xs border-t border-slate-800">
-                <span className="text-slate-400">
-                  Recorded classroom session for {activeVideoModal.semesterOrYear} scholars.
-                </span>
-                <button
-                  onClick={() => {
-                    const blob = new Blob([
-                      `SHIKSHYALAYA SHAIKSHIK SANSTHA\nLecture Notes: ${activeVideoModal.title}\nCourse: ${activeVideoModal.courseName}\nSubject: ${activeVideoModal.subject}\nEnrolled Student: ${currentUser?.name || 'Verified Scholar'}\n`
-                    ], { type: 'text/plain' });
-                    const url = URL.createObjectURL(blob);
-                    const a = document.createElement('a');
-                    a.href = url;
-                    a.download = `${activeVideoModal.title.replace(/\s+/g, '_')}_Notes.txt`;
-                    document.body.appendChild(a);
-                    a.click();
-                    document.body.removeChild(a);
-                    URL.revokeObjectURL(url);
-                  }}
-                  className="px-4 py-2 rounded-xl text-xs font-bold text-white bg-blue-700 hover:bg-blue-600 transition-colors flex items-center gap-1.5 cursor-pointer shadow-xs"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  <span>Download Accompanying PDF Notes</span>
-                </button>
-              </div>
+              <p className="text-slate-400 leading-relaxed">
+                No playable video file or external video link was found for this lecture. Please contact the administrator to attach or re-upload the video.
+              </p>
+            </div>
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => setActiveVideoModal(null)}
+                className="px-4 py-2 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-700 text-white cursor-pointer"
+              >
+                Close
+              </button>
             </div>
           </div>
         </div>
@@ -1955,12 +1895,13 @@ export const StudyMaterialsPage: React.FC = () => {
         </div>
       )}
 
-      {/* Inline PDF / Image Resource Viewer Modal */}
+      {/* Inline PDF / Image / Video Resource Viewer Modal */}
       {previewResource && (
         <DocumentViewerModal
           material={previewResource.mat}
           sourceUrl={previewResource.sourceUrl}
           onClose={closePreviewResource}
+          allowDownload={!isVideoMaterial(previewResource.mat, previewResource.sourceUrl)}
         />
       )}
     </div>

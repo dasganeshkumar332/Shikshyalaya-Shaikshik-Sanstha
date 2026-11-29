@@ -505,7 +505,13 @@ export function isLegacySeededMaterialId(id?: string): boolean {
  * Transforms a StudyMaterial object to match database columns and keeps raw JSON
  */
 function mapStudyMaterialToRow(mat: StudyMaterial) {
-  const safeUrl = mat.downloadUrl && mat.downloadUrl !== IDB_MARKER ? mat.downloadUrl : null;
+  const rawUrl = mat.downloadUrl;
+  const isPersistableRemoteUrl =
+    Boolean(rawUrl) &&
+    rawUrl !== IDB_MARKER &&
+    !rawUrl!.startsWith('blob:') &&
+    (!rawUrl!.startsWith('data:') || rawUrl!.length <= 8_000_000);
+  const safeUrl = isPersistableRemoteUrl ? rawUrl! : null;
   const cleanRaw: StudyMaterial = {
     ...mat,
     downloadUrl: safeUrl || undefined,

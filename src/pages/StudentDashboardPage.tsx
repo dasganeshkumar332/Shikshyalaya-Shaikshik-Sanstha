@@ -20,10 +20,11 @@ import {
   Eye,
   Users,
   UserCheck,
+  Video,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { StudyMaterial } from '../types';
-import { triggerFileDownload } from '../utils/fileStorage';
+import { triggerFileDownload, isVideoMaterial } from '../utils/fileStorage';
 import { DocumentViewerModal } from '../components/common/DocumentViewerModal';
 import { sortByDate } from '../utils/dateSort';
 import { mobileMatches, normalizeMobileNumber } from '../utils/phone';
@@ -299,6 +300,10 @@ export const StudentDashboardPage: React.FC = () => {
   }, [myNotices, selectedNoticeCategory]);
 
   const handleDownloadResource = async (mat: StudyMaterial) => {
+    if (isVideoMaterial(mat)) {
+      await handlePreviewResource(mat);
+      return;
+    }
     const resolvedUrl = await resolveMaterialUrl(mat);
     if (resolvedUrl) {
       const fileName =
@@ -629,95 +634,102 @@ export const StudentDashboardPage: React.FC = () => {
                     </div>
                   ) : (
                     <div className="space-y-3">
-                      {materialsForSelectedSubject.map((mat) => (
-                        <div
-                          key={mat.id}
-                          className="p-4 rounded-2xl border border-slate-200 bg-white hover:border-blue-300 transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-4 text-xs"
-                        >
-                          <div className="flex items-start gap-3 min-w-0">
-                            <div
-                              className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 border ${
-                                mat.resourceType === 'Recorded Videos'
-                                  ? 'bg-rose-50 text-rose-600 border-rose-200'
-                                  : 'bg-blue-50 text-[#12315A] border-blue-200'
-                              }`}
-                            >
-                              {mat.resourceType === 'Recorded Videos' ? (
-                                <Play className="w-4 h-4" />
-                              ) : (
-                                <FileText className="w-4 h-4" />
-                              )}
-                            </div>
-                            <div className="space-y-1 min-w-0">
-                              <div className="flex items-center gap-2 flex-wrap">
-                                <span
-                                  className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded ${
-                                    mat.resourceType === 'Recorded Videos'
-                                      ? 'bg-rose-100 text-rose-800'
-                                      : 'bg-blue-100 text-blue-800'
-                                  }`}
-                                >
-                                  {mat.resourceType}
-                                </span>
-                                <span className="text-[10px] font-semibold text-slate-600 bg-slate-100 px-2 py-0.5 rounded">
-                                  {mat.semesterOrYear}
-                                </span>
-                                <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
-                                  {mat.subject}
-                                </span>
-                                <span className="text-[10px] font-bold text-indigo-800 bg-indigo-50 px-2 py-0.5 rounded border border-indigo-200 inline-flex items-center gap-1">
-                                  <Users className="w-3 h-3 text-indigo-600" />
-                                  <span>{mat.batchId && mat.batchId !== 'ALL' && mat.batchName ? mat.batchName : 'All Batches'}</span>
-                                </span>
-                                {mat.teacherName && (
-                                  <span className="text-[10px] font-bold text-teal-800 bg-teal-50 px-2 py-0.5 rounded border border-teal-200 inline-flex items-center gap-1">
-                                    <UserCheck className="w-3 h-3 text-teal-600" />
-                                    <span>{mat.teacherName}</span>
-                                  </span>
+                      {materialsForSelectedSubject.map((mat) => {
+                        const isVideo = isVideoMaterial(mat);
+                        return (
+                          <div
+                            key={mat.id}
+                            className="p-4 rounded-2xl border border-slate-200 bg-white hover:border-blue-300 transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-4 text-xs"
+                          >
+                            <div className="flex items-start gap-3 min-w-0">
+                              <div
+                                className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 border ${
+                                  isVideo
+                                    ? 'bg-rose-50 text-rose-600 border-rose-200'
+                                    : 'bg-blue-50 text-[#12315A] border-blue-200'
+                                }`}
+                              >
+                                {isVideo ? (
+                                  <Video className="w-4 h-4" />
+                                ) : (
+                                  <FileText className="w-4 h-4" />
                                 )}
                               </div>
-                              <h3 className="font-bold text-sm text-slate-900">{mat.title}</h3>
-                              {mat.description && (
-                                <p className="text-slate-500 text-xs line-clamp-2">{mat.description}</p>
-                              )}
-                              <p className="text-[11px] text-slate-400">
-                                {mat.courseName} • {mat.fileSize} • {mat.uploadDate}
-                                {mat.teacherName ? ` • Faculty: ${mat.teacherName}` : ''}
-                                {(mat.fileName || mat.attachmentName) ? ` • ${mat.fileName || mat.attachmentName}` : ''}
-                              </p>
+                              <div className="space-y-1 min-w-0">
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <span
+                                    className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded ${
+                                      isVideo
+                                        ? 'bg-rose-100 text-rose-800'
+                                        : 'bg-blue-100 text-blue-800'
+                                    }`}
+                                  >
+                                    {mat.resourceType}
+                                  </span>
+                                  <span className="text-[10px] font-semibold text-slate-600 bg-slate-100 px-2 py-0.5 rounded">
+                                    {mat.semesterOrYear}
+                                  </span>
+                                  <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
+                                    {mat.subject}
+                                  </span>
+                                  <span className="text-[10px] font-bold text-indigo-800 bg-indigo-50 px-2 py-0.5 rounded border border-indigo-200 inline-flex items-center gap-1">
+                                    <Users className="w-3 h-3 text-indigo-600" />
+                                    <span>{mat.batchId && mat.batchId !== 'ALL' && mat.batchName ? mat.batchName : 'All Batches'}</span>
+                                  </span>
+                                  {mat.teacherName && (
+                                    <span className="text-[10px] font-bold text-teal-800 bg-teal-50 px-2 py-0.5 rounded border border-teal-200 inline-flex items-center gap-1">
+                                      <UserCheck className="w-3 h-3 text-teal-600" />
+                                      <span>{mat.teacherName}</span>
+                                    </span>
+                                  )}
+                                </div>
+                                <h3 className="font-bold text-sm text-slate-900">{mat.title}</h3>
+                                {mat.description && (
+                                  <p className="text-slate-500 text-xs line-clamp-2">{mat.description}</p>
+                                )}
+                                <p className="text-[11px] text-slate-400">
+                                  {mat.courseName} • {mat.fileSize} • {mat.uploadDate}
+                                  {mat.teacherName ? ` • Faculty: ${mat.teacherName}` : ''}
+                                  {!isVideo && (mat.fileName || mat.attachmentName) ? ` • ${mat.fileName || mat.attachmentName}` : ''}
+                                </p>
+                              </div>
                             </div>
-                          </div>
 
-                          <div className="flex items-center gap-2 shrink-0">
-                            {mat.downloadUrl && mat.resourceType !== 'Recorded Videos' && (
-                              <button
-                                type="button"
-                                onClick={() => handlePreviewResource(mat)}
-                                className="px-3.5 py-2 rounded-xl font-bold text-[#12315A] bg-slate-100 hover:bg-blue-50 border border-slate-200 flex items-center justify-center gap-1.5 cursor-pointer"
-                              >
-                                <Eye className="w-3.5 h-3.5 text-blue-700" />
-                                <span>View</span>
-                              </button>
-                            )}
-                            <button
-                              onClick={() => setActiveResourceModal(mat)}
-                              className="px-4 py-2 rounded-xl font-bold text-white bg-[#12315A] hover:bg-blue-900 flex items-center justify-center gap-1.5 cursor-pointer shadow-xs"
-                            >
-                              {mat.resourceType === 'Recorded Videos' ? (
-                                <>
-                                  <Play className="w-3.5 h-3.5 fill-current text-rose-400" />
-                                  <span>Watch</span>
-                                </>
+                            <div className="flex items-center gap-2 shrink-0">
+                              {isVideo ? (
+                                <button
+                                  type="button"
+                                  onClick={() => handlePreviewResource(mat)}
+                                  className="px-4 py-2 rounded-xl font-bold text-white bg-rose-600 hover:bg-rose-700 flex items-center justify-center gap-1.5 cursor-pointer shadow-xs"
+                                >
+                                  <Play className="w-3.5 h-3.5 fill-current" />
+                                  <span>Watch Video</span>
+                                </button>
                               ) : (
                                 <>
-                                  <Download className="w-3.5 h-3.5 text-amber-400" />
-                                  <span>Download</span>
+                                  {mat.downloadUrl && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handlePreviewResource(mat)}
+                                      className="px-3.5 py-2 rounded-xl font-bold text-[#12315A] bg-slate-100 hover:bg-blue-50 border border-slate-200 flex items-center justify-center gap-1.5 cursor-pointer"
+                                    >
+                                      <Eye className="w-3.5 h-3.5 text-blue-700" />
+                                      <span>View</span>
+                                    </button>
+                                  )}
+                                  <button
+                                    onClick={() => setActiveResourceModal(mat)}
+                                    className="px-4 py-2 rounded-xl font-bold text-white bg-[#12315A] hover:bg-blue-900 flex items-center justify-center gap-1.5 cursor-pointer shadow-xs"
+                                  >
+                                    <Download className="w-3.5 h-3.5 text-amber-400" />
+                                    <span>Download</span>
+                                  </button>
                                 </>
                               )}
-                            </button>
+                            </div>
                           </div>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   )}
                 </div>
@@ -1116,27 +1128,31 @@ export const StudentDashboardPage: React.FC = () => {
             </div>
 
             <div className="flex items-center gap-2.5 flex-wrap">
-              {activeResourceModal.downloadUrl && activeResourceModal.resourceType !== 'Recorded Videos' && (
-                <button
-                  type="button"
-                  onClick={() => handlePreviewResource(activeResourceModal)}
-                  className="py-2.5 px-4 rounded-xl font-bold text-xs text-[#12315A] bg-blue-50 hover:bg-blue-100 border border-blue-200 transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
-                >
-                  <Eye className="w-4 h-4 text-blue-700" />
-                  <span>View PDF</span>
-                </button>
+              {isVideoMaterial(activeResourceModal) ? (
+                <div className="w-full p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
+                  No video file or streaming link is currently available in this browser for this lecture. Please ask the administrator to upload or attach the video.
+                </div>
+              ) : (
+                <>
+                  {activeResourceModal.downloadUrl && (
+                    <button
+                      type="button"
+                      onClick={() => handlePreviewResource(activeResourceModal)}
+                      className="py-2.5 px-4 rounded-xl font-bold text-xs text-[#12315A] bg-blue-50 hover:bg-blue-100 border border-blue-200 transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <Eye className="w-4 h-4 text-blue-700" />
+                      <span>View PDF</span>
+                    </button>
+                  )}
+                  <button
+                    onClick={() => handleDownloadResource(activeResourceModal)}
+                    className="flex-1 py-2.5 rounded-xl font-bold text-xs text-white bg-[#12315A] hover:bg-blue-900 transition-colors shadow-sm flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <Download className="w-4 h-4 text-amber-400" />
+                    <span>Download Resource</span>
+                  </button>
+                </>
               )}
-              <button
-                onClick={() => handleDownloadResource(activeResourceModal)}
-                className="flex-1 py-2.5 rounded-xl font-bold text-xs text-white bg-[#12315A] hover:bg-blue-900 transition-colors shadow-sm flex items-center justify-center gap-1.5 cursor-pointer"
-              >
-                <Download className="w-4 h-4 text-amber-400" />
-                <span>
-                  {activeResourceModal.resourceType === 'Recorded Videos' && activeResourceModal.downloadUrl
-                    ? 'Open Video Resource'
-                    : 'Download Resource'}
-                </span>
-              </button>
               <button
                 onClick={() => setActiveResourceModal(null)}
                 className="py-2.5 px-4 rounded-xl font-semibold text-xs text-slate-700 bg-slate-100 hover:bg-slate-200 transition-colors cursor-pointer"
@@ -1148,13 +1164,18 @@ export const StudentDashboardPage: React.FC = () => {
         </div>
       )}
 
-      {/* Inline PDF / Image Viewer Modal */}
+      {/* Inline PDF / Image / Video Viewer Modal */}
       {previewResource && (
         <DocumentViewerModal
           material={previewResource.mat}
           sourceUrl={previewResource.sourceUrl}
           onClose={closePreviewResource}
-          onDownload={() => handleDownloadResource(previewResource.mat)}
+          allowDownload={!isVideoMaterial(previewResource.mat, previewResource.sourceUrl)}
+          onDownload={
+            isVideoMaterial(previewResource.mat, previewResource.sourceUrl)
+              ? undefined
+              : () => handleDownloadResource(previewResource.mat)
+          }
         />
       )}
     </div>

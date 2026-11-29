@@ -31,13 +31,21 @@ import {
   AlertCircle,
   Phone,
   ArrowUpDown,
+  Video,
+  Play,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { Course } from '../types';
+import { Course, StudyMaterial } from '../types';
 import { sortByDate, DateSortOrder } from '../utils/dateSort';
+import { isVideoMaterial, triggerFileDownload } from '../utils/fileStorage';
+import { DocumentViewerModal } from '../components/common/DocumentViewerModal';
 
 export const LoksewaHubPage: React.FC = () => {
-  const { courses, studyMaterials, mockTests, submitMockTestAnswer, language } = useApp();
+  const { courses, studyMaterials, mockTests, submitMockTestAnswer, language, resolveMaterialUrl } = useApp();
+  const [previewMaterial, setPreviewMaterial] = useState<{
+    mat: StudyMaterial;
+    sourceUrl: string;
+  } | null>(null);
 
   // All Loksewa Category Courses
   const loksewaCourses = useMemo(() => {
@@ -291,11 +299,45 @@ export const LoksewaHubPage: React.FC = () => {
     );
   }, [mockTests, loksewaCourses, searchQuery, selectedLevelRank, selectedPaperStage, dateSortOrder]);
 
-  const handleDownloadResource = (title: string) => {
-    setDownloadNotice(`Downloading: ${title} (Official Loksewa Document)`);
+  const handleDownloadResource = async (material: StudyMaterial) => {
+    const resolvedUrl = await resolveMaterialUrl(material);
+    if (isVideoMaterial(material, resolvedUrl)) {
+      if (resolvedUrl) {
+        setPreviewMaterial({ mat: material, sourceUrl: resolvedUrl });
+      } else {
+        setDownloadNotice('Video stream is not available yet for this lecture.');
+        setTimeout(() => setDownloadNotice(null), 3500);
+      }
+      return;
+    }
+    if (resolvedUrl) {
+      const fileName =
+        material.fileName ||
+        material.attachmentName ||
+        `${material.title.replace(/\s+/g, '_')}.pdf`;
+      triggerFileDownload(resolvedUrl, fileName);
+      setDownloadNotice(`Downloading: ${material.title}`);
+      setTimeout(() => setDownloadNotice(null), 3500);
+      return;
+    }
+    setDownloadNotice(`Downloading: ${material.title} (Official Loksewa Document)`);
     setTimeout(() => {
       setDownloadNotice(null);
     }, 3500);
+  };
+
+  const handleOpenResourceViewer = async (material: StudyMaterial) => {
+    const resolvedUrl = await resolveMaterialUrl(material);
+    if (!resolvedUrl) {
+      setDownloadNotice(
+        isVideoMaterial(material)
+          ? 'Video stream is not attached yet for this lecture.'
+          : 'Document preview is not attached yet.'
+      );
+      setTimeout(() => setDownloadNotice(null), 3500);
+      return;
+    }
+    setPreviewMaterial({ mat: material, sourceUrl: resolvedUrl });
   };
 
   const handleQuickUploadSubmit = (e: React.FormEvent) => {
@@ -829,13 +871,15 @@ export const LoksewaHubPage: React.FC = () => {
             ) : (
               <div className="bg-white rounded-3xl border border-slate-200 shadow-xs divide-y divide-slate-100 overflow-hidden">
                 {filteredMaterials.map((material) => {
+                  const isVideo = isVideoMaterial(material);
                   const fileLabel = material.fileName || material.attachmentName || '';
                   const isPdfFile =
-                    fileLabel.toLowerCase().endsWith('.pdf') ||
-                    material.resourceType === 'PDF Notes' ||
-                    material.resourceType === 'Past Papers' ||
-                    material.resourceType === 'Model Question Papers' ||
-                    material.resourceType === 'Assignments';
+                    !isVideo &&
+                    (fileLabel.toLowerCase().endsWith('.pdf') ||
+                      material.resourceType === 'PDF Notes' ||
+                      material.resourceType === 'Past Papers' ||
+                      material.resourceType === 'Model Question Papers' ||
+                      material.resourceType === 'Assignments');
                   return (
                     <div
                       key={material.id}
@@ -844,16 +888,22 @@ export const LoksewaHubPage: React.FC = () => {
                       <div className="flex items-start gap-3.5 min-w-0 flex-1">
                         <div
                           className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border ${
-                            isPdfFile
+                            isVideo
+                              ? 'bg-rose-50 text-rose-600 border-rose-200'
+                              : isPdfFile
                               ? 'bg-rose-50 text-rose-600 border-rose-200'
                               : 'bg-blue-50 text-blue-700 border-blue-200'
                           }`}
                         >
-                          <FileText className="w-5 h-5" />
+                          {isVideo ? <Video className="w-5 h-5" /> : <FileText className="w-5 h-5" />}
                         </div>
                         <div className="min-w-0 flex-1 space-y-1">
                           <div className="flex items-center gap-2 flex-wrap">
-                            <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-blue-100 text-blue-900">
+                            <span
+                              className={`text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded ${
+                                isVideo ? 'bg-rose-100 text-rose-900' : 'bg-blue-100 text-blue-900'
+                              }`}
+                            >
                               {material.resourceType}
                             </span>
                             <span className="text-xs text-amber-800 font-semibold">
@@ -879,14 +929,37 @@ export const LoksewaHubPage: React.FC = () => {
                           <span className="font-medium text-slate-600">{material.fileSize}</span>
                           <span>Uploaded {material.uploadDate}</span>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => handleDownloadResource(material.title)}
-                          className="px-3.5 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-xs transition-colors flex items-center gap-1.5 cursor-pointer shadow-xs"
-                        >
-                          <Download className="w-3.5 h-3.5" />
-                          <span>Download PDF</span>
-                        </button>
+                        {isVideo ? (
+                          <button
+                            type="button"
+                            onClick={() => handleOpenResourceViewer(material)}
+                            className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs transition-colors flex items-center gap-1.5 cursor-pointer shadow-xs"
+                          >
+                            <Play className="w-3.5 h-3.5 fill-current" />
+                            <span>Watch Video</span>
+                          </button>
+                        ) : (
+                          <div className="flex items-center gap-2">
+                            {material.downloadUrl && (
+                              <button
+                                type="button"
+                                onClick={() => handleOpenResourceViewer(material)}
+                                className="px-3 py-2 rounded-xl bg-slate-100 hover:bg-blue-50 text-[#12315A] border border-slate-200 font-bold text-xs transition-colors flex items-center gap-1.5 cursor-pointer"
+                              >
+                                <Eye className="w-3.5 h-3.5 text-blue-700" />
+                                <span>View</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => handleDownloadResource(material)}
+                              className="px-3.5 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-xs transition-colors flex items-center gap-1.5 cursor-pointer shadow-xs"
+                            >
+                              <Download className="w-3.5 h-3.5" />
+                              <span>Download PDF</span>
+                            </button>
+                          </div>
+                        )}
                       </div>
                     </div>
                   );
@@ -1179,6 +1252,15 @@ export const LoksewaHubPage: React.FC = () => {
           </div>
         </section>
       </div>
+
+      {previewMaterial && (
+        <DocumentViewerModal
+          material={previewMaterial.mat}
+          sourceUrl={previewMaterial.sourceUrl}
+          onClose={() => setPreviewMaterial(null)}
+          allowDownload={!isVideoMaterial(previewMaterial.mat, previewMaterial.sourceUrl)}
+        />
+      )}
     </div>
   );
 };

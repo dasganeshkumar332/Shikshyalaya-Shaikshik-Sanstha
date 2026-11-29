@@ -13,9 +13,20 @@ import {
   AlertCircle,
   ChevronLeft,
   ChevronRight,
+  Video,
+  Lock,
+  Eye,
 } from 'lucide-react';
 import { StudyMaterial } from '../../types';
-import { dataUrlToBlobUrl, dataUrlToUint8Array, triggerFileDownload } from '../../utils/fileStorage';
+import {
+  dataUrlToBlobUrl,
+  dataUrlToUint8Array,
+  triggerFileDownload,
+  getVideoEmbedUrl,
+  isVideoFileName,
+  isVideoMaterial,
+  isExternalVideoUrl,
+} from '../../utils/fileStorage';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
@@ -24,6 +35,7 @@ interface DocumentViewerModalProps {
   sourceUrl: string;
   onClose: () => void;
   onDownload?: () => void;
+  allowDownload?: boolean;
 }
 
 interface PdfPageCanvasProps {
@@ -153,6 +165,7 @@ export const DocumentViewerModal: React.FC<DocumentViewerModalProps> = ({
   sourceUrl,
   onClose,
   onDownload,
+  allowDownload,
 }) => {
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const [containerWidth, setContainerWidth] = useState<number>(820);
@@ -163,12 +176,19 @@ export const DocumentViewerModal: React.FC<DocumentViewerModalProps> = ({
   const [textContent, setTextContent] = useState<string | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [videoPlayError, setVideoPlayError] = useState<boolean>(false);
   const [fallbackBlobUrl, setFallbackBlobUrl] = useState<{ url: string; revoke: boolean } | null>(null);
+
+  const isVideo = isVideoMaterial(material, sourceUrl);
+  // Videos are strictly view-only unless explicitly allowed; non-videos follow allowDownload !== false
+  const canDownload = isVideo ? allowDownload === true : allowDownload !== false;
 
   const fileName =
     material.fileName ||
     material.attachmentName ||
-    `${material.title.replace(/\s+/g, '_')}.pdf`;
+    (isVideo
+      ? `${material.title.replace(/\s+/g, '_')}.mp4`
+      : `${material.title.replace(/\s+/g, '_')}.pdf`);
 
   // Close on Escape key
   useEffect(() => {
@@ -193,28 +213,81 @@ export const DocumentViewerModal: React.FC<DocumentViewerModalProps> = ({
 
   const parsedData = useMemo(() => {
     const lowerName = fileName.toLowerCase();
+    const embedInfo = getVideoEmbedUrl(sourceUrl);
+    if (embedInfo) {
+      return {
+        kind: 'video-embed' as const,
+        embedUrl: embedInfo.embedUrl,
+        provider: embedInfo.provider,
+        bytes: null as Uint8Array | null,
+        mime: '',
+      };
+    }
+
+    if (
+      /^data:video\//i.test(sourceUrl) ||
+      isVideoFileName(lowerName) ||
+      isExternalVideoUrl(sourceUrl) ||
+      material.resourceType === 'Recorded Videos'
+    ) {
+      return {
+        kind: 'video' as const,
+        embedUrl: '',
+        provider: '',
+        bytes: null as Uint8Array | null,
+        mime: sourceUrl.startsWith('data:video/') ? sourceUrl.slice(5).split(';')[0] : 'video/mp4',
+      };
+    }
+
     if (sourceUrl.startsWith('data:')) {
       const decoded = dataUrlToUint8Array(sourceUrl, fileName);
       if (decoded) {
         const mime = decoded.mimeType.toLowerCase();
+        const isVid = mime.startsWith('video/');
         const isImage = mime.startsWith('image/') || /\.(png|jpe?g|webp|gif|svg)$/i.test(lowerName);
         const isPdf = mime === 'application/pdf' || lowerName.endsWith('.pdf');
         const isText =
           mime.startsWith('text/') ||
           mime === 'application/json' ||
           /\.(txt|md|csv|json|log)$/i.test(lowerName);
-        return { kind: isImage ? 'image' : isPdf ? 'pdf' : isText ? 'text' : 'other', bytes: decoded.bytes, mime };
+        return {
+          kind: isVid ? ('video' as const) : isImage ? ('image' as const) : isPdf ? ('pdf' as const) : isText ? ('text' as const) : ('other' as const),
+          embedUrl: '',
+          provider: '',
+          bytes: decoded.bytes,
+          mime,
+        };
       }
     }
+
     const isImage = /\.(png|jpe?g|webp|gif|svg)(\?|#|$)/i.test(sourceUrl) || /\.(png|jpe?g|webp|gif|svg)$/i.test(lowerName);
     const isPdf = /\.pdf(\?|#|$)/i.test(sourceUrl) || lowerName.endsWith('.pdf');
     const isText = /\.(txt|md|csv|json)(\?|#|$)/i.test(sourceUrl) || /\.(txt|md|csv|json)$/i.test(lowerName);
     return {
-      kind: isImage ? 'image' : isPdf ? 'pdf' : isText ? 'text' : 'external',
+      kind: isImage ? ('image' as const) : isPdf ? ('pdf' as const) : isText ? ('text' as const) : ('external' as const),
+      embedUrl: '',
+      provider: '',
       bytes: null as Uint8Array | null,
       mime: '',
     };
-  }, [sourceUrl, fileName]);
+  }, [sourceUrl, fileName, material.resourceType]);
+
+  // Video Blob URL (revoked cleanly on unmount if newly created from data: URL)
+  const videoUrlObj = useMemo(() => {
+    if (parsedData.kind !== 'video') return null;
+    if (sourceUrl.startsWith('data:')) {
+      return dataUrlToBlobUrl(sourceUrl, fileName);
+    }
+    return { url: sourceUrl, revoke: false };
+  }, [parsedData.kind, sourceUrl, fileName]);
+
+  useEffect(() => {
+    return () => {
+      if (videoUrlObj?.revoke) {
+        URL.revokeObjectURL(videoUrlObj.url);
+      }
+    };
+  }, [videoUrlObj]);
 
   // Image Blob URL (revoked cleanly on unmount)
   const imageUrlObj = useMemo(() => {
@@ -246,12 +319,13 @@ export const DocumentViewerModal: React.FC<DocumentViewerModalProps> = ({
 
     setLoading(true);
     setErrorMsg(null);
+    setVideoPlayError(false);
     setPdfDoc(null);
     setNumPages(0);
     setTextContent(null);
 
     const loadDocument = async () => {
-      if (parsedData.kind === 'image') {
+      if (parsedData.kind === 'video' || parsedData.kind === 'video-embed' || parsedData.kind === 'image') {
         if (active) setLoading(false);
         return;
       }
@@ -366,14 +440,21 @@ export const DocumentViewerModal: React.FC<DocumentViewerModalProps> = ({
             </h4>
           </div>
           <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={handleDownloadClick}
-              className="px-3.5 py-2 rounded-xl text-xs font-bold text-white bg-[#12315A] hover:bg-blue-900 flex items-center gap-1.5 cursor-pointer shadow-xs"
-            >
-              <Download className="w-3.5 h-3.5 text-amber-400" />
-              <span className="hidden sm:inline">Download</span>
-            </button>
+            {canDownload ? (
+              <button
+                type="button"
+                onClick={handleDownloadClick}
+                className="px-3.5 py-2 rounded-xl text-xs font-bold text-white bg-[#12315A] hover:bg-blue-900 flex items-center gap-1.5 cursor-pointer shadow-xs"
+              >
+                <Download className="w-3.5 h-3.5 text-amber-400" />
+                <span className="hidden sm:inline">Download</span>
+              </button>
+            ) : (
+              <span className="px-3 py-1.5 rounded-xl text-[11px] font-bold text-amber-900 bg-amber-50 border border-amber-200 flex items-center gap-1.5">
+                <Lock className="w-3 h-3 text-amber-700" />
+                <span>View Only</span>
+              </span>
+            )}
             <button
               type="button"
               onClick={onClose}
@@ -384,6 +465,20 @@ export const DocumentViewerModal: React.FC<DocumentViewerModalProps> = ({
             </button>
           </div>
         </div>
+
+        {/* Video Info Bar */}
+        {(parsedData.kind === 'video' || parsedData.kind === 'video-embed') && !loading && (
+          <div className="px-4 py-2 border-b border-slate-800 bg-slate-900 text-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
+            <div className="flex items-center gap-2 font-semibold min-w-0">
+              <Video className="w-4 h-4 text-rose-400 shrink-0" />
+              <span className="truncate max-w-[200px] sm:max-w-md">{fileName}</span>
+            </div>
+            <div className="flex items-center gap-2 text-[11px] text-amber-300 font-semibold">
+              <Eye className="w-3.5 h-3.5" />
+              <span>Streaming View Only • Video Download Disabled</span>
+            </div>
+          </div>
+        )}
 
         {/* Viewer Controls Bar (PDF & Images) */}
         {(pdfDoc || parsedData.kind === 'image') && !loading && !errorMsg && (
@@ -458,12 +553,75 @@ export const DocumentViewerModal: React.FC<DocumentViewerModalProps> = ({
         {/* Scrollable Inline Viewer Body */}
         <div
           ref={scrollContainerRef}
-          className="flex-1 min-h-0 bg-slate-200/80 overflow-y-auto overflow-x-auto p-3 sm:p-5 flex flex-col items-center"
+          onContextMenu={parsedData.kind === 'video' || parsedData.kind === 'video-embed' ? (e) => e.preventDefault() : undefined}
+          className={`flex-1 min-h-0 overflow-y-auto overflow-x-auto p-3 sm:p-5 flex flex-col items-center ${
+            parsedData.kind === 'video' || parsedData.kind === 'video-embed'
+              ? 'bg-slate-950 select-none'
+              : 'bg-slate-200/80'
+          }`}
         >
           {loading ? (
             <div className="flex-1 flex flex-col items-center justify-center gap-3 text-slate-600">
               <Loader2 className="w-8 h-8 text-[#12315A] animate-spin" />
-              <p className="text-xs sm:text-sm font-semibold">Loading document preview...</p>
+              <p className="text-xs sm:text-sm font-semibold">Loading resource preview...</p>
+            </div>
+          ) : parsedData.kind === 'video-embed' ? (
+            <div className="my-auto w-full max-w-4xl space-y-3">
+              <div className="relative w-full aspect-video rounded-2xl overflow-hidden bg-black border border-slate-800 shadow-2xl">
+                <iframe
+                  src={parsedData.embedUrl}
+                  title={material.title}
+                  className="w-full h-full"
+                  allow="autoplay; encrypted-media; picture-in-picture; fullscreen"
+                  allowFullScreen
+                  referrerPolicy="strict-origin-when-cross-origin"
+                />
+              </div>
+              {material.description && (
+                <p className="text-xs text-slate-300 text-center max-w-2xl mx-auto">
+                  {material.description}
+                </p>
+              )}
+            </div>
+          ) : parsedData.kind === 'video' && videoUrlObj ? (
+            <div className="my-auto w-full max-w-4xl space-y-3 flex flex-col items-center">
+              {videoPlayError ? (
+                <div className="max-w-md w-full bg-slate-900 rounded-2xl border border-slate-700 p-6 text-center space-y-3 text-slate-200">
+                  <AlertCircle className="w-10 h-10 text-amber-400 mx-auto" />
+                  <h5 className="text-sm font-bold text-white">
+                    Unable to Play This Video Format in Browser
+                  </h5>
+                  <p className="text-xs text-slate-300 leading-relaxed">
+                    <strong>{fileName}</strong> could not be decoded by your browser. For universal online playback without downloads, please upload <strong>MP4 (H.264)</strong> or <strong>WebM</strong> video files.
+                  </p>
+                </div>
+              ) : (
+                <div
+                  className="w-full rounded-2xl overflow-hidden bg-black border border-slate-800 shadow-2xl"
+                  onContextMenu={(e) => e.preventDefault()}
+                >
+                  <video
+                    key={videoUrlObj.url}
+                    src={videoUrlObj.url}
+                    controls
+                    autoPlay
+                    playsInline
+                    controlsList="nodownload"
+                    disablePictureInPicture
+                    onContextMenu={(e) => e.preventDefault()}
+                    onDragStart={(e) => e.preventDefault()}
+                    onError={() => setVideoPlayError(true)}
+                    className="w-full max-h-[68vh] bg-black outline-none"
+                  >
+                    Your browser does not support embedded video playback.
+                  </video>
+                </div>
+              )}
+              {material.description && (
+                <p className="text-xs text-slate-300 text-center max-w-2xl">
+                  {material.description}
+                </p>
+              )}
             </div>
           ) : parsedData.kind === 'image' && imageUrlObj ? (
             <div className="my-auto flex items-center justify-center p-4">
@@ -532,17 +690,20 @@ export const DocumentViewerModal: React.FC<DocumentViewerModalProps> = ({
                   Inline Preview Unavailable for This Format
                 </h5>
                 <p className="text-xs text-slate-500 leading-relaxed">
-                  <strong>{fileName}</strong> is not a PDF or image file. Please download it to open with Microsoft Word, PowerPoint, or Excel.
+                  <strong>{fileName}</strong> cannot be previewed directly in this viewer.
+                  {canDownload ? ' Please download it to open with your local application.' : ''}
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={handleDownloadClick}
-                className="w-full py-2.5 rounded-xl font-bold text-xs text-white bg-[#12315A] hover:bg-blue-900 flex items-center justify-center gap-1.5 cursor-pointer"
-              >
-                <Download className="w-4 h-4 text-amber-400" />
-                <span>Download File</span>
-              </button>
+              {canDownload && (
+                <button
+                  type="button"
+                  onClick={handleDownloadClick}
+                  className="w-full py-2.5 rounded-xl font-bold text-xs text-white bg-[#12315A] hover:bg-blue-900 flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Download className="w-4 h-4 text-amber-400" />
+                  <span>Download File</span>
+                </button>
+              )}
             </div>
           )}
         </div>

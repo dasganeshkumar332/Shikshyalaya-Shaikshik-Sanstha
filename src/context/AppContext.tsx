@@ -35,6 +35,7 @@ import {
   putStoredFile,
   getStoredFile,
   deleteStoredFile,
+  getTransientBlob,
   IDB_MARKER,
 } from '../utils/fileStorage';
 import { normalizeMobileNumber, mobileMatches } from '../utils/phone';
@@ -780,6 +781,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const persistMaterialsSafely = (mats: StudyMaterial[]) => {
     const compactForLocalStorage = mats.map((m) => {
+      if (m.downloadUrl && m.downloadUrl.startsWith('blob:')) {
+        const transientBlob = getTransientBlob(m.downloadUrl);
+        if (transientBlob) {
+          putStoredFile(`material:${m.id}`, transientBlob).catch(console.warn);
+        }
+        return { ...m, downloadUrl: IDB_MARKER };
+      }
       if (m.downloadUrl && m.downloadUrl.startsWith('data:')) {
         putStoredFile(`material:${m.id}`, m.downloadUrl).catch(console.warn);
         if (m.downloadUrl.length > 50_000) {
@@ -791,9 +799,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       localStorage.setItem(STORAGE_KEYS.MATERIALS, JSON.stringify(compactForLocalStorage));
     } catch {
-      // Fallback: strip all inline data: URLs to guarantee localStorage save succeeds
+      // Fallback: strip all inline data:/blob: URLs to guarantee localStorage save succeeds
       const minimal = compactForLocalStorage.map((m) =>
-        m.downloadUrl && m.downloadUrl.startsWith('data:') ? { ...m, downloadUrl: IDB_MARKER } : m
+        m.downloadUrl && (m.downloadUrl.startsWith('data:') || m.downloadUrl.startsWith('blob:'))
+          ? { ...m, downloadUrl: IDB_MARKER }
+          : m
       );
       try {
         localStorage.setItem(STORAGE_KEYS.MATERIALS, JSON.stringify(minimal));
@@ -1406,7 +1416,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const resolveMaterialUrl = async (mat: StudyMaterial): Promise<string | undefined> => {
     if (mat.downloadUrl && mat.downloadUrl !== IDB_MARKER) {
-      return mat.downloadUrl;
+      if (mat.downloadUrl.startsWith('blob:')) {
+        if (getTransientBlob(mat.downloadUrl)) {
+          return mat.downloadUrl;
+        }
+        // Fallback to IndexedDB if a stale blob: URL lingered from a prior session
+      } else {
+        return mat.downloadUrl;
+      }
     }
     const stored = await getStoredFile(`material:${mat.id}`);
     return stored || undefined;
