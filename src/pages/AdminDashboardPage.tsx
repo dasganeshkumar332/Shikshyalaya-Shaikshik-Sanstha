@@ -8331,7 +8331,7 @@ interface UniversalFileUploaderProps {
 
 const UniversalFileUploader: React.FC<UniversalFileUploaderProps> = ({
   label,
-  acceptTypesLabel = 'PDF (.pdf), Word Document (.doc, .docx), or Image (.jpg, .png, .webp)',
+  acceptTypesLabel,
   currentUrl,
   currentFileName,
   currentFileSize,
@@ -8340,12 +8340,18 @@ const UniversalFileUploader: React.FC<UniversalFileUploaderProps> = ({
   onClear,
   onManualUrlChange,
 }) => {
+  const effectiveAcceptLabel =
+    acceptTypesLabel ||
+    (allowVideo
+      ? 'Video (.mp4, .webm, .mov, .mkv), PDF (.pdf), Word (.doc, .docx), or Image (.jpg, .png)'
+      : 'PDF (.pdf), Word Document (.doc, .docx), or Image (.jpg, .png, .webp)');
   const [isDragOver, setIsDragOver] = useState(false);
   const [showManualUrl, setShowManualUrl] = useState(false);
   const [manualUrlInput, setManualUrlInput] = useState(
     currentUrl && !currentUrl.startsWith('data:') && !currentUrl.startsWith('blob:') && currentUrl !== IDB_MARKER ? currentUrl : ''
   );
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
+  const videoInputRef = React.useRef<HTMLInputElement | null>(null);
 
   const isVideo =
     (currentFileName && isVideoFileName(currentFileName)) ||
@@ -8568,7 +8574,7 @@ const UniversalFileUploader: React.FC<UniversalFileUploaderProps> = ({
             if (file) handleProcessFile(file);
           }}
           onClick={() => fileInputRef.current?.click()}
-          className={`border-2 border-dashed rounded-2xl p-4 text-center cursor-pointer transition-all ${
+          className={`border-2 border-dashed rounded-2xl p-4 text-center cursor-pointer transition-all space-y-3 ${
             isDragOver
               ? 'border-blue-500 bg-blue-50/70 scale-[0.99]'
               : 'border-slate-300 hover:border-blue-400 bg-slate-50/50 hover:bg-blue-50/30'
@@ -8583,10 +8589,37 @@ const UniversalFileUploader: React.FC<UniversalFileUploaderProps> = ({
                 Click to browse or drag & drop file
               </p>
               <p className="text-[11px] text-slate-500">
-                {acceptTypesLabel}
+                {effectiveAcceptLabel}
               </p>
             </div>
           </div>
+
+          {allowVideo && (
+            <div className="flex flex-wrap items-center justify-center gap-2 pt-1 border-t border-slate-200/80">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  fileInputRef.current?.click();
+                }}
+                className="px-3 py-1.5 rounded-xl text-[11px] font-bold text-[#12315A] bg-white hover:bg-blue-50 border border-slate-200 flex items-center gap-1.5 cursor-pointer"
+              >
+                <FileText className="w-3.5 h-3.5 text-blue-600" />
+                <span>Upload PDF / Word / Image</span>
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  videoInputRef.current?.click();
+                }}
+                className="px-3 py-1.5 rounded-xl text-[11px] font-bold text-white bg-rose-600 hover:bg-rose-700 flex items-center gap-1.5 cursor-pointer shadow-xs"
+              >
+                <Video className="w-3.5 h-3.5" />
+                <span>Upload Video (View-Only)</span>
+              </button>
+            </div>
+          )}
         </div>
       )}
 
@@ -8605,6 +8638,19 @@ const UniversalFileUploader: React.FC<UniversalFileUploaderProps> = ({
         }}
         className="hidden"
       />
+      {allowVideo && (
+        <input
+          ref={videoInputRef}
+          type="file"
+          accept="video/*,.mp4,.webm,.mov,.m4v,.mkv,.avi,.ogv"
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            if (file) handleProcessFile(file);
+            e.target.value = '';
+          }}
+          className="hidden"
+        />
+      )}
     </div>
   );
 };
