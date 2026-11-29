@@ -24,16 +24,21 @@ function openFilesDb(): Promise<IDBDatabase> {
 
 // In-memory registry mapping transient blob: object URLs created on upload to their source Blob/File
 const transientBlobMap = new Map<string, Blob>();
+// Track object URLs explicitly uploaded through the video uploader even if OS omitted video/* MIME type
+const forcedVideoBlobUrls = new Set<string>();
 // Cached live object URLs created when reading Blob records from IndexedDB
 const idbBlobUrlCache = new Map<string, string>();
 
-export function registerTransientBlob(blobUrl: string, blob: Blob): void {
+export function registerTransientBlob(blobUrl: string, blob: Blob, isVideo = false): void {
   transientBlobMap.set(blobUrl, blob);
+  if (isVideo || blob.type.toLowerCase().startsWith('video/')) {
+    forcedVideoBlobUrls.add(blobUrl);
+  }
 }
 
-export function createTransientBlobUrl(blob: Blob): string {
+export function createTransientBlobUrl(blob: Blob, isVideo = false): string {
   const url = URL.createObjectURL(blob);
-  transientBlobMap.set(url, blob);
+  registerTransientBlob(url, blob, isVideo);
   return url;
 }
 
@@ -43,6 +48,7 @@ export function getTransientBlob(blobUrl: string): Blob | undefined {
 
 export function isRegisteredVideoBlob(blobUrl?: string): boolean {
   if (!blobUrl || !blobUrl.startsWith('blob:')) return false;
+  if (forcedVideoBlobUrls.has(blobUrl)) return true;
   const blob = transientBlobMap.get(blobUrl);
   return Boolean(blob && blob.type.toLowerCase().startsWith('video/'));
 }
@@ -124,7 +130,26 @@ export async function deleteStoredFile(key: string): Promise<void> {
 
 export function isVideoFileName(fileName?: string): boolean {
   if (!fileName) return false;
-  return /\.(mp4|m4v|webm|mov|mkv|avi|ogv|3gp|wmv|flv)(\?|#|$)/i.test(fileName.trim());
+  return /\.(mp4|m4v|webm|mov|mkv|avi|ogv|3gp|wmv|flv|mpeg|mpg|mts|m2ts|ts|vob|hevc|rmvb|asf|divx)(\?|#|$)/i.test(
+    fileName.trim()
+  );
+}
+
+export function inferVideoMimeFromName(fileName?: string, declaredMime?: string): string {
+  if (declaredMime && declaredMime.toLowerCase().startsWith('video/')) {
+    return declaredMime;
+  }
+  const lower = (fileName || '').toLowerCase().trim();
+  if (lower.endsWith('.webm')) return 'video/webm';
+  if (lower.endsWith('.mov')) return 'video/quicktime';
+  if (lower.endsWith('.mkv')) return 'video/x-matroska';
+  if (lower.endsWith('.avi')) return 'video/x-msvideo';
+  if (lower.endsWith('.ogv') || lower.endsWith('.ogg')) return 'video/ogg';
+  if (lower.endsWith('.3gp')) return 'video/3gpp';
+  if (lower.endsWith('.wmv')) return 'video/x-ms-wmv';
+  if (lower.endsWith('.flv')) return 'video/x-flv';
+  if (lower.endsWith('.mpeg') || lower.endsWith('.mpg')) return 'video/mpeg';
+  return 'video/mp4';
 }
 
 export function isExternalVideoUrl(url?: string): boolean {
