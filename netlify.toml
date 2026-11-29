@@ -3,7 +3,7 @@
   command = "npm run build"
 
 [build.environment]
-  NODE_VERSION = "20"
+  NODE_VERSION = "22"
   NPM_FLAGS = "--legacy-peer-deps"
 
 # Ensure single page application (SPA) routing works on all paths
@@ -11,6 +11,12 @@
   from = "/*"
   to = "/index.html"
   status = 200
+
+# Ensure index.html is always fetched fresh after every GitHub -> Netlify deploy
+[[headers]]
+  for = "/index.html"
+  [headers.values]
+    Cache-Control = "public, max-age=0, must-revalidate"
 
 # Cache static hashed assets for fast load times
 [[headers]]
