@@ -28,6 +28,8 @@ const transientBlobMap = new Map<string, Blob>();
 const forcedVideoBlobUrls = new Set<string>();
 // Cached live object URLs created when reading Blob records from IndexedDB
 const idbBlobUrlCache = new Map<string, string>();
+// Track last persisted value per IndexedDB key to prevent redundant writes and self-revocation
+const idbStoredValueCache = new Map<string, Blob | string>();
 
 export function registerTransientBlob(blobUrl: string, blob: Blob, isVideo = false): void {
   transientBlobMap.set(blobUrl, blob);
@@ -53,15 +55,32 @@ export function isRegisteredVideoBlob(blobUrl?: string): boolean {
   return Boolean(blob && blob.type.toLowerCase().startsWith('video/'));
 }
 
-export async function putStoredFile(key: string, value: string | Blob): Promise<void> {
+export async function putStoredFile(
+  key: string,
+  value: string | Blob,
+  activeBlobUrl?: string
+): Promise<boolean> {
   try {
+    const alreadyCachedUrl = idbBlobUrlCache.get(key);
+    if (
+      idbStoredValueCache.get(key) === value &&
+      (!activeBlobUrl || alreadyCachedUrl === activeBlobUrl)
+    ) {
+      return true;
+    }
+
     if (value instanceof Blob) {
-      const oldUrl = idbBlobUrlCache.get(key);
-      if (oldUrl) {
-        URL.revokeObjectURL(oldUrl);
+      if (alreadyCachedUrl && alreadyCachedUrl !== activeBlobUrl) {
+        URL.revokeObjectURL(alreadyCachedUrl);
+        transientBlobMap.delete(alreadyCachedUrl);
+        forcedVideoBlobUrls.delete(alreadyCachedUrl);
         idbBlobUrlCache.delete(key);
       }
+      if (activeBlobUrl) {
+        idbBlobUrlCache.set(key, activeBlobUrl);
+      }
     }
+
     const db = await openFilesDb();
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(STORE_NAME, 'readwrite');
@@ -69,12 +88,15 @@ export async function putStoredFile(key: string, value: string | Blob): Promise<
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
     });
+    idbStoredValueCache.set(key, value);
+    return true;
   } catch (err) {
     console.warn('IndexedDB putStoredFile error:', err);
+    return false;
   }
 }
 
-export async function getStoredFile(key: string): Promise<string | null> {
+export async function getStoredFile(key: string, isVideoHint = false): Promise<string | null> {
   try {
     const db = await openFilesDb();
     return await new Promise<string | null>((resolve, reject) => {
@@ -83,17 +105,21 @@ export async function getStoredFile(key: string): Promise<string | null> {
       req.onsuccess = () => {
         const res = req.result;
         if (typeof res === 'string') {
+          idbStoredValueCache.set(key, res);
           resolve(res);
           return;
         }
         if (res instanceof Blob) {
+          idbStoredValueCache.set(key, res);
+          const isVid = isVideoHint || res.type.toLowerCase().startsWith('video/');
           const cached = idbBlobUrlCache.get(key);
           if (cached) {
+            registerTransientBlob(cached, res, isVid);
             resolve(cached);
             return;
           }
           const url = URL.createObjectURL(res);
-          transientBlobMap.set(url, res);
+          registerTransientBlob(url, res, isVid);
           idbBlobUrlCache.set(key, url);
           resolve(url);
           return;
@@ -114,8 +140,10 @@ export async function deleteStoredFile(key: string): Promise<void> {
     if (cached) {
       URL.revokeObjectURL(cached);
       transientBlobMap.delete(cached);
+      forcedVideoBlobUrls.delete(cached);
       idbBlobUrlCache.delete(key);
     }
+    idbStoredValueCache.delete(key);
     const db = await openFilesDb();
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(STORE_NAME, 'readwrite');
@@ -130,7 +158,7 @@ export async function deleteStoredFile(key: string): Promise<void> {
 
 export function isVideoFileName(fileName?: string): boolean {
   if (!fileName) return false;
-  return /\.(mp4|m4v|webm|mov|mkv|avi|ogv|3gp|wmv|flv|mpeg|mpg|mts|m2ts|ts|vob|hevc|rmvb|asf|divx)(\?|#|$)/i.test(
+  return /\.(mp4|mpeg4|m4v|webm|mov|qt|mkv|avi|ogv|3gp|wmv|flv|f4v|mpeg|mpg|mts|m2ts|ts|vob|hevc|rmvb|asf|divx)(\?|#|$)/i.test(
     fileName.trim()
   );
 }
@@ -159,7 +187,7 @@ export function isExternalVideoUrl(url?: string): boolean {
   if (/^data:video\//i.test(trimmed)) return true;
   if (isRegisteredVideoBlob(trimmed)) return true;
   if (isVideoFileName(trimmed)) return true;
-  if (/(?:youtube\.com|youtu\.be|vimeo\.com|dailymotion\.com)/i.test(trimmed)) return true;
+  if (/(?:youtube\.com|youtu\.be|vimeo\.com|dailymotion\.com|loom\.com)/i.test(trimmed)) return true;
   return false;
 }
 
@@ -184,10 +212,18 @@ export function getVideoEmbedUrl(url?: string): { embedUrl: string; provider: st
       provider: 'Vimeo',
     };
   }
+  // Loom
+  const loomMatch = trimmed.match(/loom\.com\/(?:share|embed)\/([A-Za-z0-9]+)/i);
+  if (loomMatch?.[1]) {
+    return {
+      embedUrl: `https://www.loom.com/embed/${loomMatch[1]}`,
+      provider: 'Loom',
+    };
+  }
   // Google Drive preview link (for uploaded lecture videos hosted on Drive)
   const driveMatch =
     trimmed.match(/drive\.google\.com\/file\/d\/([A-Za-z0-9_-]+)/i) ||
-    trimmed.match(/drive\.google\.com\/open\?(?:.*&)?id=([A-Za-z0-9_-]+)/i);
+    trimmed.match(/drive\.google\.com\/(?:open|uc)\?(?:.*&)?id=([A-Za-z0-9_-]+)/i);
   if (driveMatch?.[1]) {
     return {
       embedUrl: `https://drive.google.com/file/d/${driveMatch[1]}/preview`,

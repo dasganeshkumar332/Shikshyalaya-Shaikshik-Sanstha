@@ -67,6 +67,7 @@ import {
   triggerFileDownload,
   IDB_MARKER,
   createTransientBlobUrl,
+  dataUrlToBlobUrl,
   isVideoMaterial,
   isVideoFileName,
   isExternalVideoUrl,
@@ -4248,6 +4249,7 @@ export const AdminDashboardPage: React.FC = () => {
           courses={courses}
           studentGroups={studentGroups}
           teachers={teachers}
+          resolveMaterialUrl={resolveMaterialUrl}
           onQuickCreateBatch={(defaultCourseSlug, onCreated) => {
             setQuickCreateBatchConfig({ defaultCourseSlug, onCreated });
             setEditingGroup(null);
@@ -8405,11 +8407,27 @@ const UniversalFileUploader: React.FC<UniversalFileUploaderProps> = ({
       : 'PDF (.pdf), Word Document (.doc, .docx), or Image (.jpg, .png, .webp)');
   const [isDragOver, setIsDragOver] = useState(false);
   const [showManualUrl, setShowManualUrl] = useState(false);
+  const [isProcessingFile, setIsProcessingFile] = useState(false);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [videoPreviewError, setVideoPreviewError] = useState(false);
   const [manualUrlInput, setManualUrlInput] = useState(
     currentUrl && !currentUrl.startsWith('data:') && !currentUrl.startsWith('blob:') && currentUrl !== IDB_MARKER ? currentUrl : ''
   );
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
   const videoInputRef = React.useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (!currentUrl) {
+      setManualUrlInput('');
+      setVideoPreviewError(false);
+    } else if (
+      !currentUrl.startsWith('data:') &&
+      !currentUrl.startsWith('blob:') &&
+      currentUrl !== IDB_MARKER
+    ) {
+      setManualUrlInput(currentUrl);
+    }
+  }, [currentUrl]);
 
   const isVideo =
     forceVideo ||
@@ -8435,17 +8453,43 @@ const UniversalFileUploader: React.FC<UniversalFileUploaderProps> = ({
 
   const videoEmbedInfo = isVideo && currentUrl ? getVideoEmbedUrl(currentUrl) : null;
 
+  // Always feed <video> a seekable blob: URL (converting any legacy data:video/ URL cleanly)
+  const previewVideoObj = useMemo(() => {
+    if (!isVideo || !currentUrl || currentUrl === IDB_MARKER || videoEmbedInfo) return null;
+    if (currentUrl.startsWith('data:')) {
+      return dataUrlToBlobUrl(currentUrl, currentFileName);
+    }
+    return { url: currentUrl, revoke: false };
+  }, [isVideo, currentUrl, currentFileName, videoEmbedInfo]);
+
+  useEffect(() => {
+    setVideoPreviewError(false);
+    return () => {
+      if (previewVideoObj?.revoke) {
+        URL.revokeObjectURL(previewVideoObj.url);
+      }
+    };
+  }, [previewVideoObj]);
+
   const handleProcessFile = (file: File, forcedType?: 'video' | 'document') => {
+    setUploadError(null);
+    setVideoPreviewError(false);
+
+    if (file.size === 0) {
+      setUploadError('The selected file appears to be empty (0 bytes). Please select a valid file.');
+      return;
+    }
+
     const formattedSize =
       file.size > 1024 * 1024
         ? `${(file.size / (1024 * 1024)).toFixed(1)} MB`
-        : `${Math.round(file.size / 1024)} KB`;
+        : `${Math.max(1, Math.round(file.size / 1024))} KB`;
 
     let fileType: 'pdf' | 'word' | 'image' | 'video' | 'other' = 'other';
     const nameLower = file.name.toLowerCase();
     if (
       forcedType === 'video' ||
-      file.type.startsWith('video/') ||
+      file.type.toLowerCase().startsWith('video/') ||
       isVideoFileName(nameLower)
     ) {
       fileType = 'video';
@@ -8461,32 +8505,38 @@ const UniversalFileUploader: React.FC<UniversalFileUploaderProps> = ({
       fileType = 'image';
     }
 
-    // Store large files and videos (>4 MB) directly as IndexedDB-backed Blob URLs with normalized MIME type
-    if ((fileType === 'video' && file.size > 4 * 1024 * 1024) || file.size > 12 * 1024 * 1024) {
-      let uploadBlob: Blob = file;
-      if (fileType === 'video' && !file.type.toLowerCase().startsWith('video/')) {
-        uploadBlob = new Blob([file], { type: inferVideoMimeFromName(file.name, file.type) });
+    // Store ALL uploaded video files (any size) & large files (>12 MB) directly as IndexedDB-backed Blob URLs.
+    // This ensures instant uploads, zero base64 memory hangs, and reliable seekable <video> playback.
+    if (fileType === 'video' || file.size > 12 * 1024 * 1024) {
+      try {
+        let uploadBlob: Blob = file;
+        if (fileType === 'video' && !file.type.toLowerCase().startsWith('video/')) {
+          uploadBlob = new Blob([file], { type: inferVideoMimeFromName(file.name, file.type) });
+        }
+        const blobUrl = createTransientBlobUrl(uploadBlob, fileType === 'video');
+        setShowManualUrl(false);
+        onFileSelect({
+          dataUrl: blobUrl,
+          fileName: file.name,
+          fileSize: formattedSize,
+          fileType,
+        });
+      } catch (err: any) {
+        setUploadError(err?.message || 'Unable to process the selected video file in this browser.');
       }
-      const blobUrl = createTransientBlobUrl(uploadBlob, fileType === 'video');
-      onFileSelect({
-        dataUrl: blobUrl,
-        fileName: file.name,
-        fileSize: formattedSize,
-        fileType,
-      });
       return;
     }
 
+    setIsProcessingFile(true);
     const reader = new FileReader();
     reader.onload = (e) => {
-      let result = e.target?.result as string;
-      if (fileType === 'video' && result && !/^data:video\//i.test(result)) {
-        const videoMime = inferVideoMimeFromName(file.name, file.type);
-        const commaIdx = result.indexOf(',');
-        if (commaIdx !== -1) {
-          result = `data:${videoMime};base64,${result.slice(commaIdx + 1)}`;
-        }
+      setIsProcessingFile(false);
+      const result = e.target?.result as string;
+      if (!result) {
+        setUploadError('Could not read the selected file. Please try again.');
+        return;
       }
+      setShowManualUrl(false);
       onFileSelect({
         dataUrl: result,
         fileName: file.name,
@@ -8494,7 +8544,18 @@ const UniversalFileUploader: React.FC<UniversalFileUploaderProps> = ({
         fileType,
       });
     };
+    reader.onerror = () => {
+      setIsProcessingFile(false);
+      setUploadError('Failed to read the file. Make sure the file is accessible and not locked.');
+    };
     reader.readAsDataURL(file);
+  };
+
+  const handleClearUpload = () => {
+    setUploadError(null);
+    setVideoPreviewError(false);
+    setManualUrlInput('');
+    onClear();
   };
 
   return (
@@ -8510,34 +8571,87 @@ const UniversalFileUploader: React.FC<UniversalFileUploaderProps> = ({
         </label>
         <button
           type="button"
-          onClick={() => setShowManualUrl(!showManualUrl)}
+          onClick={() => {
+            setUploadError(null);
+            setShowManualUrl(!showManualUrl);
+          }}
           className="text-[11px] font-semibold text-blue-700 hover:underline cursor-pointer"
         >
           {showManualUrl ? 'Switch to File Upload' : 'Or enter external link / URL'}
         </button>
       </div>
 
-      {showManualUrl ? (
-        <div className="space-y-1.5">
-          <input
-            type="url"
-            placeholder={
-              allowVideo
-                ? 'https://youtube.com/watch?v=... or direct .mp4 / PDF / Google Drive link'
-                : 'https://example.com/question-paper.pdf or Google Drive link'
-            }
-            value={manualUrlInput}
-            onChange={(e) => {
-              setManualUrlInput(e.target.value);
-              if (onManualUrlChange) onManualUrlChange(e.target.value);
-            }}
-            className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-mono bg-white focus:outline-none focus:ring-2 focus:ring-blue-500"
-          />
-          <p className="text-[11px] text-slate-400">
-            {allowVideo
-              ? 'Paste a YouTube, Vimeo, Google Drive, direct .mp4 video URL, or hosted document URL.'
+      {uploadError && (
+        <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-center gap-2">
+          <AlertCircle className="w-4 h-4 shrink-0" />
+          <span>{uploadError}</span>
+        </div>
+      )}
+
+      {isProcessingFile ? (
+        <div className="p-6 rounded-2xl bg-slate-50 border border-slate-200 flex flex-col items-center justify-center gap-2 text-xs text-slate-600">
+          <RefreshCw className="w-5 h-5 text-blue-600 animate-spin" />
+          <span className="font-semibold">Preparing uploaded file...</span>
+        </div>
+      ) : showManualUrl ? (
+        <div className="space-y-2.5">
+          <div className="flex items-center gap-2">
+            <input
+              type="url"
+              placeholder={
+                forceVideo || allowVideo
+                  ? 'https://youtube.com/watch?v=... or Google Drive / Vimeo / direct .mp4 URL'
+                  : 'https://example.com/question-paper.pdf or Google Drive link'
+              }
+              value={manualUrlInput}
+              onChange={(e) => {
+                const nextVal = e.target.value;
+                setManualUrlInput(nextVal);
+                setUploadError(null);
+                if (onManualUrlChange) onManualUrlChange(nextVal.trim());
+              }}
+              className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-mono bg-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+            />
+            {manualUrlInput && (
+              <button
+                type="button"
+                onClick={handleClearUpload}
+                className="p-2 rounded-xl text-rose-600 hover:bg-rose-50 border border-slate-200 cursor-pointer shrink-0"
+                title="Clear URL"
+              >
+                <Trash2 className="w-4 h-4" />
+              </button>
+            )}
+          </div>
+          <p className="text-[11px] text-slate-500">
+            {forceVideo || allowVideo
+              ? 'Recommended for all student phones/devices: Paste an Unlisted YouTube, Vimeo, Google Drive, Loom, or direct .mp4 link.'
               : 'Paste a public Google Drive, Dropbox, or web URL if the file is already hosted online.'}
           </p>
+          {manualUrlInput.trim() && isVideo && (
+            <div className="rounded-xl overflow-hidden bg-black border border-slate-800" onContextMenu={(e) => e.preventDefault()}>
+              {videoEmbedInfo ? (
+                <iframe
+                  src={videoEmbedInfo.embedUrl}
+                  title={currentFileName || 'Video Preview'}
+                  className="w-full aspect-video"
+                  allow="autoplay; encrypted-media; picture-in-picture; fullscreen"
+                  allowFullScreen
+                />
+              ) : /^https?:\/\//i.test(manualUrlInput.trim()) ? (
+                <video
+                  key={manualUrlInput.trim()}
+                  src={manualUrlInput.trim()}
+                  controls
+                  playsInline
+                  controlsList="nodownload"
+                  disablePictureInPicture
+                  onContextMenu={(e) => e.preventDefault()}
+                  className="w-full max-h-48 bg-black outline-none"
+                />
+              ) : null}
+            </div>
+          )}
         </div>
       ) : currentUrl || currentFileName ? (
         <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-3">
@@ -8622,7 +8736,7 @@ const UniversalFileUploader: React.FC<UniversalFileUploaderProps> = ({
               </button>
               <button
                 type="button"
-                onClick={onClear}
+                onClick={handleClearUpload}
                 className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 cursor-pointer"
                 title="Remove file"
               >
@@ -8631,30 +8745,51 @@ const UniversalFileUploader: React.FC<UniversalFileUploaderProps> = ({
             </div>
           </div>
 
-          {isVideo && currentUrl && currentUrl !== IDB_MARKER && (
-            <div
-              className="rounded-xl overflow-hidden bg-black border border-slate-800"
-              onContextMenu={(e) => e.preventDefault()}
-            >
+          {isVideo && (videoEmbedInfo || previewVideoObj) && (
+            <div className="space-y-2">
               {videoEmbedInfo ? (
-                <iframe
-                  src={videoEmbedInfo.embedUrl}
-                  title={currentFileName || 'Video Preview'}
-                  className="w-full aspect-video"
-                  allow="autoplay; encrypted-media; picture-in-picture; fullscreen"
-                  allowFullScreen
-                />
-              ) : (
-                <video
-                  key={currentUrl}
-                  src={currentUrl}
-                  controls
-                  playsInline
-                  controlsList="nodownload"
-                  disablePictureInPicture
+                <div
+                  className="rounded-xl overflow-hidden bg-black border border-slate-800"
                   onContextMenu={(e) => e.preventDefault()}
-                  className="w-full max-h-48 bg-black outline-none"
-                />
+                >
+                  <iframe
+                    src={videoEmbedInfo.embedUrl}
+                    title={currentFileName || 'Video Preview'}
+                    className="w-full aspect-video"
+                    allow="autoplay; encrypted-media; picture-in-picture; fullscreen"
+                    allowFullScreen
+                  />
+                </div>
+              ) : videoPreviewError ? (
+                <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-900 flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                  <span>
+                    <strong>Video file is attached & ready to save.</strong> Your current browser cannot natively decode this codec for inline preview — <strong>MP4 (H.264)</strong> or <strong>WebM</strong> plays best across all student browsers.
+                  </span>
+                </div>
+              ) : previewVideoObj ? (
+                <div
+                  className="rounded-xl overflow-hidden bg-black border border-slate-800"
+                  onContextMenu={(e) => e.preventDefault()}
+                >
+                  <video
+                    key={previewVideoObj.url}
+                    src={previewVideoObj.url}
+                    controls
+                    playsInline
+                    controlsList="nodownload"
+                    disablePictureInPicture
+                    onContextMenu={(e) => e.preventDefault()}
+                    onError={() => setVideoPreviewError(true)}
+                    className="w-full max-h-48 bg-black outline-none"
+                  />
+                </div>
+              ) : null}
+
+              {currentUrl?.startsWith('blob:') && (
+                <p className="text-[11px] text-slate-500 leading-relaxed">
+                  <strong>Browser Storage Notice:</strong> Local video files save directly in this browser. To make a lecture stream to students on <strong>other phones/devices</strong>, paste an Unlisted YouTube, Google Drive, or direct MP4 URL via <em>&ldquo;Or enter external link / URL&rdquo;</em>.
+                </p>
               )}
             </div>
           )}
@@ -8712,7 +8847,18 @@ const UniversalFileUploader: React.FC<UniversalFileUploaderProps> = ({
                 className="px-3.5 py-2 rounded-xl text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 flex items-center gap-1.5 cursor-pointer shadow-xs"
               >
                 <Video className="w-4 h-4" />
-                <span>Upload Video (View-Only)</span>
+                <span>Upload Video File (View-Only)</span>
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setShowManualUrl(true);
+                }}
+                className="px-3.5 py-2 rounded-xl text-xs font-bold text-rose-800 bg-white hover:bg-rose-50 border border-rose-200 flex items-center gap-1.5 cursor-pointer"
+              >
+                <Globe className="w-4 h-4 text-rose-600" />
+                <span>Paste Video Link</span>
               </button>
               <button
                 type="button"
@@ -8735,12 +8881,12 @@ const UniversalFileUploader: React.FC<UniversalFileUploaderProps> = ({
         type="file"
         accept={
           allowVideo
-            ? '.pdf,.doc,.docx,.png,.jpg,.jpeg,.webp,.mp4,.m4v,.webm,.mov,.mkv,.avi,.ogv,.3gp,.wmv,.flv,.mpeg,.mpg,video/*,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,image/*'
+            ? '.pdf,.doc,.docx,.png,.jpg,.jpeg,.webp,.mp4,.m4v,.webm,.mov,.mkv,.avi,.ogv,.3gp,.wmv,.flv,.mpeg,.mpg,.ts,.m2ts,video/*,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,image/*'
             : '.pdf,.doc,.docx,.png,.jpg,.jpeg,.webp,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,image/*'
         }
         onChange={(e) => {
           const file = e.target.files?.[0];
-          if (file) handleProcessFile(file);
+          if (file) handleProcessFile(file, forceVideo ? 'video' : undefined);
           e.target.value = '';
         }}
         className="hidden"
@@ -8749,7 +8895,7 @@ const UniversalFileUploader: React.FC<UniversalFileUploaderProps> = ({
         <input
           ref={videoInputRef}
           type="file"
-          accept="video/*,.mp4,.m4v,.webm,.mov,.mkv,.avi,.ogv,.3gp,.wmv,.flv,.mpeg,.mpg"
+          accept="video/*,.mp4,.m4v,.webm,.mov,.mkv,.avi,.ogv,.3gp,.wmv,.flv,.mpeg,.mpg,.ts,.m2ts"
           onChange={(e) => {
             const file = e.target.files?.[0];
             if (file) handleProcessFile(file, 'video');
@@ -8771,10 +8917,11 @@ const MaterialEditModal: React.FC<{
   courses: Course[];
   studentGroups: StudentGroup[];
   teachers: Teacher[];
+  resolveMaterialUrl?: (mat: StudyMaterial) => Promise<string | undefined>;
   onQuickCreateBatch?: (defaultCourseSlug: string, onCreated: (batch: StudentGroup) => void) => void;
   onClose: () => void;
   onSave: (data: Partial<StudyMaterial>) => void;
-}> = ({ material, defaultResourceType, courses, studentGroups, teachers, onQuickCreateBatch, onClose, onSave }) => {
+}> = ({ material, defaultResourceType, courses, studentGroups, teachers, resolveMaterialUrl, onQuickCreateBatch, onClose, onSave }) => {
   const [title, setTitle] = useState(material?.title || '');
   const [courseSlug, setCourseSlug] = useState(material?.courseSlug || courses[0]?.slug || '');
 
@@ -8924,9 +9071,7 @@ const MaterialEditModal: React.FC<{
   );
 
   // File Upload State
-  const [fileDataUrl, setFileDataUrl] = useState<string>(
-    material?.downloadUrl && material.downloadUrl !== IDB_MARKER ? material.downloadUrl : material?.downloadUrl || ''
-  );
+  const [fileDataUrl, setFileDataUrl] = useState<string>(material?.downloadUrl || '');
   const [uploadedFileName, setUploadedFileName] = useState<string>(
     material?.fileName ||
       material?.attachmentName ||
@@ -8944,6 +9089,21 @@ const MaterialEditModal: React.FC<{
   const [description, setDescription] = useState(material?.description || '');
   const [formError, setFormError] = useState('');
   const isVideoMode = resourceType === 'Recorded Videos';
+
+  // Resolve IndexedDB-stored file URL when editing an existing material whose URL is __idb__
+  useEffect(() => {
+    let active = true;
+    if (material && material.downloadUrl === IDB_MARKER && resolveMaterialUrl) {
+      resolveMaterialUrl(material).then((resolved) => {
+        if (active && resolved) {
+          setFileDataUrl(resolved);
+        }
+      });
+    }
+    return () => {
+      active = false;
+    };
+  }, [material, resolveMaterialUrl]);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-slate-950/70 backdrop-blur-sm overflow-y-auto">
@@ -8979,7 +9139,15 @@ const MaterialEditModal: React.FC<{
         <div className="grid grid-cols-2 gap-2">
           <button
             type="button"
-            onClick={() => setResourceType('Recorded Videos')}
+            onClick={() => {
+              setResourceType('Recorded Videos');
+              if (
+                uploadedFileName === 'Online_Resource.pdf' ||
+                uploadedFileName === 'Study_Material.pdf'
+              ) {
+                setUploadedFileName('Online_Video_Lecture.mp4');
+              }
+            }}
             className={`py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-2 border transition-all cursor-pointer ${
               isVideoMode
                 ? 'bg-rose-600 text-white border-rose-600 shadow-sm'
@@ -8993,6 +9161,9 @@ const MaterialEditModal: React.FC<{
             type="button"
             onClick={() => {
               if (resourceType === 'Recorded Videos') setResourceType('PDF Notes');
+              if (uploadedFileName === 'Online_Video_Lecture.mp4') {
+                setUploadedFileName('Online_Resource.pdf');
+              }
             }}
             className={`py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-2 border transition-all cursor-pointer ${
               !isVideoMode
@@ -9062,15 +9233,18 @@ const MaterialEditModal: React.FC<{
             }}
             onManualUrlChange={(url) => {
               setFileDataUrl(url);
-              if (url) {
-                if (isVideoMode || isExternalVideoUrl(url)) {
-                  setResourceType('Recorded Videos');
-                  if (!uploadedFileName || uploadedFileName === 'Online_Resource.pdf') {
-                    setUploadedFileName('Online_Video_Lecture.mp4');
-                  }
-                } else if (!uploadedFileName) {
-                  setUploadedFileName('Online_Resource.pdf');
+              if (!url) {
+                setUploadedFileName('');
+                setUploadedFileSize('');
+                return;
+              }
+              if (isVideoMode || isExternalVideoUrl(url)) {
+                setResourceType('Recorded Videos');
+                if (!uploadedFileName || uploadedFileName === 'Online_Resource.pdf') {
+                  setUploadedFileName('Online_Video_Lecture.mp4');
                 }
+              } else if (!uploadedFileName) {
+                setUploadedFileName('Online_Resource.pdf');
               }
             }}
           />
@@ -9360,7 +9534,7 @@ const MaterialEditModal: React.FC<{
                 setFormError('Please select or specify a Subject.');
                 return;
               }
-              if (!fileDataUrl && !material?.downloadUrl) {
+              if (!fileDataUrl) {
                 setFormError('Please upload a Video, PDF, Word, or Image file (or enter a link) before saving.');
                 return;
               }
@@ -9385,6 +9559,11 @@ const MaterialEditModal: React.FC<{
               const fallbackFileName = isVideoUpload
                 ? `${title.trim().replace(/\s+/g, '_') || 'Lecture_Video'}.mp4`
                 : 'Resource_Document.pdf';
+              const normalizedFileName =
+                isVideoUpload &&
+                (uploadedFileName === 'Online_Resource.pdf' || uploadedFileName === 'Study_Material.pdf')
+                  ? fallbackFileName
+                  : uploadedFileName;
 
               onSave({
                 title: title.trim(),
@@ -9399,9 +9578,9 @@ const MaterialEditModal: React.FC<{
                 batchName: chosenBatch ? chosenBatch.name || chosenBatch.title : undefined,
                 teacherId: chosenTeacherObj?.id || undefined,
                 teacherName: resolvedTeacherName,
-                downloadUrl: fileDataUrl || material?.downloadUrl,
-                fileName: uploadedFileName || material?.fileName || fallbackFileName,
-                attachmentName: uploadedFileName || material?.attachmentName || fallbackFileName,
+                downloadUrl: fileDataUrl,
+                fileName: normalizedFileName || material?.fileName || fallbackFileName,
+                attachmentName: normalizedFileName || material?.attachmentName || fallbackFileName,
                 fileSize: uploadedFileSize || material?.fileSize || (isVideoUpload ? 'Video Lecture' : '2.4 MB'),
                 uploadDate: new Date().toISOString().slice(0, 10),
                 description: description.trim(),

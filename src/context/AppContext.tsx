@@ -36,6 +36,7 @@ import {
   getStoredFile,
   deleteStoredFile,
   getTransientBlob,
+  isVideoMaterial,
   IDB_MARKER,
 } from '../utils/fileStorage';
 import { normalizeMobileNumber, mobileMatches } from '../utils/phone';
@@ -759,7 +760,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const entries = await Promise.all(
         markers.map(async (m) => ({
           id: m.id,
-          url: await getStoredFile(`material:${m.id}`),
+          url: await getStoredFile(`material:${m.id}`, isVideoMaterial(m)),
         }))
       );
       if (!active) return;
@@ -784,7 +785,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (m.downloadUrl && m.downloadUrl.startsWith('blob:')) {
         const transientBlob = getTransientBlob(m.downloadUrl);
         if (transientBlob) {
-          putStoredFile(`material:${m.id}`, transientBlob).catch(console.warn);
+          putStoredFile(`material:${m.id}`, transientBlob, m.downloadUrl).catch(console.warn);
         }
         return { ...m, downloadUrl: IDB_MARKER };
       }
@@ -1380,7 +1381,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const updatedItem = next.find((m) => m.id === id);
       if (updatedItem) {
         if (updatedItem.downloadUrl === IDB_MARKER) {
-          getStoredFile(`material:${updatedItem.id}`)
+          getStoredFile(`material:${updatedItem.id}`, isVideoMaterial(updatedItem))
             .then((url) => saveStudyMaterialToSupabase({ ...updatedItem, downloadUrl: url || undefined }))
             .catch(console.warn);
         } else {
@@ -1425,7 +1426,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return mat.downloadUrl;
       }
     }
-    const stored = await getStoredFile(`material:${mat.id}`);
+    const stored = await getStoredFile(`material:${mat.id}`, isVideoMaterial(mat));
     return stored || undefined;
   };
 

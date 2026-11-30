@@ -567,7 +567,10 @@ export const DocumentViewerModal: React.FC<DocumentViewerModalProps> = ({
             </div>
           ) : parsedData.kind === 'video-embed' ? (
             <div className="my-auto w-full max-w-4xl space-y-3">
-              <div className="relative w-full aspect-video rounded-2xl overflow-hidden bg-black border border-slate-800 shadow-2xl">
+              <div
+                className="relative w-full aspect-video rounded-2xl overflow-hidden bg-black border border-slate-800 shadow-2xl"
+                onContextMenu={(e) => e.preventDefault()}
+              >
                 <iframe
                   src={parsedData.embedUrl}
                   title={material.title}
@@ -576,6 +579,15 @@ export const DocumentViewerModal: React.FC<DocumentViewerModalProps> = ({
                   allowFullScreen
                   referrerPolicy="strict-origin-when-cross-origin"
                 />
+                {!canDownload && parsedData.provider === 'Google Drive' && (
+                  <div
+                    aria-hidden="true"
+                    onClick={(e) => e.stopPropagation()}
+                    onContextMenu={(e) => e.preventDefault()}
+                    className="absolute top-0 right-0 w-16 h-16 z-10 cursor-default"
+                    title="View-only stream (download disabled)"
+                  />
+                )}
               </div>
               {material.description && (
                 <p className="text-xs text-slate-300 text-center max-w-2xl mx-auto">
