@@ -389,6 +389,7 @@ export interface MockTestRegistration {
   notes?: string;
   status: 'Registered' | 'Confirmed' | 'Attended' | 'Completed' | 'Cancelled';
   createdAt: string;
+  updatedAt?: string;
 }
 
 export interface AdminAccount {

@@ -49,6 +49,7 @@ import {
   fetchMockRegistrationsFromSupabase,
   saveContactMessageToSupabase,
   saveStudentGroupToSupabase,
+  fetchStudentGroupsFromSupabase,
   saveSettingsToSupabase,
   syncAllDataToSupabase,
   fetchInquiriesFromSupabase,
@@ -988,6 +989,80 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return Array.from(map.values());
   };
 
+  const mergeStudentGroupLists = (
+    localGroups: StudentGroup[],
+    remoteGroups: StudentGroup[]
+  ): StudentGroup[] => {
+    const deletedSet = getDeletedIdsSet('studentGroups');
+    const map = new Map<string, StudentGroup>();
+    localGroups.forEach((g) => {
+      if (g?.id && !deletedSet.has(g.id)) map.set(g.id, g);
+    });
+    remoteGroups.forEach((remote) => {
+      if (!remote?.id || deletedSet.has(remote.id)) return;
+      const existing = map.get(remote.id);
+      if (!existing) {
+        map.set(remote.id, remote);
+        return;
+      }
+      const existingTime = Date.parse(existing.updatedAt || existing.createdAt || '') || 0;
+      const remoteTime = Date.parse(remote.updatedAt || remote.createdAt || '') || 0;
+      const newer = remoteTime > existingTime ? remote : existing;
+      const older = remoteTime > existingTime ? existing : remote;
+      const chosenName = newer.name || newer.title || older.name || older.title;
+      map.set(remote.id, {
+        ...older,
+        ...newer,
+        title: chosenName,
+        name: chosenName,
+        members: Array.isArray(newer.members) ? newer.members : older.members || [],
+        broadcasts: Array.isArray(newer.broadcasts) ? newer.broadcasts : older.broadcasts || [],
+      });
+    });
+    return Array.from(map.values());
+  };
+
+  const mergeRegistrationLists = (
+    localRegs: MockTestRegistration[],
+    remoteRegs: MockTestRegistration[]
+  ): MockTestRegistration[] => {
+    const deletedSet = getDeletedIdsSet('mockRegistrations');
+    const map = new Map<string, MockTestRegistration>();
+    localRegs.forEach((r) => {
+      if (r?.id && !deletedSet.has(r.id)) map.set(r.id, r);
+    });
+    remoteRegs.forEach((remote) => {
+      if (!remote?.id || deletedSet.has(remote.id)) return;
+      const existing = map.get(remote.id);
+      if (!existing) {
+        map.set(remote.id, remote);
+        return;
+      }
+      const existingTime = Date.parse(existing.updatedAt || existing.createdAt || '') || 0;
+      const remoteTime = Date.parse(remote.updatedAt || remote.createdAt || '') || 0;
+      if (remoteTime > existingTime) {
+        map.set(remote.id, {
+          ...existing,
+          ...remote,
+        });
+      } else if (existingTime > remoteTime) {
+        map.set(remote.id, {
+          ...remote,
+          ...existing,
+        });
+      } else {
+        // Same timestamp (e.g. neither has updatedAt): preserve whichever already carries batch info
+        map.set(remote.id, {
+          ...remote,
+          ...existing,
+          batchId: existing.batchId || remote.batchId,
+          batchName: existing.batchName || remote.batchName,
+        });
+      }
+    });
+    return Array.from(map.values());
+  };
+
   const syncAllToSupabase = async () => {
     const resolvedMaterials = await Promise.all(
       studyMaterials
@@ -1055,19 +1130,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     });
 
+    // Pull student batches/groups from Supabase so admin-created batches reflect for all students/devices
+    fetchStudentGroupsFromSupabase().then((remoteGroups) => {
+      if (remoteGroups && remoteGroups.length > 0) {
+        setStudentGroups((localGroups) => {
+          const merged = mergeStudentGroupLists(localGroups, remoteGroups);
+          try {
+            localStorage.setItem(STORAGE_KEYS.GROUPS, JSON.stringify(merged));
+          } catch {}
+          return merged;
+        });
+      }
+    });
+
     // Check if remote mock candidate registrations exist to merge (excluding deleted tombstones)
     fetchMockRegistrationsFromSupabase().then((remoteRegs) => {
       if (remoteRegs && remoteRegs.length > 0) {
-        const deletedSet = getDeletedIdsSet('mockRegistrations');
         setMockTestRegistrations((localRegs) => {
-          const map = new Map<string, MockTestRegistration>();
-          localRegs.forEach((r) => {
-            if (!deletedSet.has(r.id)) map.set(r.id, r);
-          });
-          remoteRegs.forEach((r) => {
-            if (!deletedSet.has(r.id)) map.set(r.id, r);
-          });
-          return Array.from(map.values());
+          const merged = mergeRegistrationLists(localRegs, remoteRegs);
+          try {
+            localStorage.setItem(STORAGE_KEYS.MOCK_REGISTRATIONS, JSON.stringify(merged));
+          } catch {}
+          return merged;
         });
       }
     });
@@ -1853,7 +1937,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       createdAt: now,
       updatedAt: now,
     };
-    setStudentGroups((prev) => [newGroup, ...prev]);
+    setStudentGroups((prev) => {
+      const next = [newGroup, ...prev];
+      try {
+        localStorage.setItem(STORAGE_KEYS.GROUPS, JSON.stringify(next));
+      } catch {}
+      return next;
+    });
     saveStudentGroupToSupabase(newGroup).catch(console.warn);
     return newGroup;
   };
@@ -1862,8 +1952,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const now = new Date().toISOString();
     let updatedTitle: string | undefined;
 
-    setStudentGroups((prev) =>
-      prev.map((g) => {
+    setStudentGroups((prev) => {
+      const next = prev.map((g) => {
         if (g.id === id) {
           const nextTitle =
             updates.title !== undefined || updates.name !== undefined
@@ -1894,8 +1984,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           return updated;
         }
         return g;
-      })
-    );
+      });
+      try {
+        localStorage.setItem(STORAGE_KEYS.GROUPS, JSON.stringify(next));
+      } catch {}
+      return next;
+    });
 
     if (updatedTitle) {
       const newBatchName = updatedTitle;
@@ -1973,21 +2067,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const now = new Date().toISOString();
     const normalizedMobile = normalizeMobileNumber(memberData.phone);
     const targetGroupMeta = studentGroups.find((g) => g.id === groupId);
+    const resolvedBatchName = memberData.batchName || targetGroupMeta?.name || targetGroupMeta?.title;
     const newMember: StudentGroupMember = {
       ...memberData,
       id: `mem-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       studentId: memberData.studentId || normalizedMobile || undefined,
       batchId: memberData.batchId || groupId,
-      batchName: memberData.batchName || targetGroupMeta?.name || targetGroupMeta?.title,
+      batchName: resolvedBatchName,
       addedAt: now,
     };
-    setStudentGroups((prev) =>
-      prev.map((g) => {
+    setStudentGroups((prev) => {
+      const next = prev.map((g) => {
         if (g.id === groupId) {
           const exists = g.members.some(
             (m) =>
-              (m.phone && m.phone.replace(/[^0-9]/g, '') === memberData.phone.replace(/[^0-9]/g, '')) ||
-              (m.studentId && memberData.studentId && m.studentId === memberData.studentId)
+              (m.phone && memberData.phone && mobileMatches(m.phone, memberData.phone)) ||
+              (m.studentId && memberData.studentId && m.studentId.toLowerCase() === memberData.studentId.toLowerCase())
           );
           if (exists) return g;
           const updatedGroup = {
@@ -1999,8 +2094,52 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           return updatedGroup;
         }
         return g;
-      })
-    );
+      });
+      try {
+        localStorage.setItem(STORAGE_KEYS.GROUPS, JSON.stringify(next));
+      } catch {}
+      return next;
+    });
+
+    // Two-way sync matching Inquiries & Mock Registrations
+    if (targetGroupMeta) {
+      setInquiries((prev) => {
+        let changed = false;
+        const next = prev.map((inq) => {
+          const matchesPhone = Boolean(memberData.phone && inq.phone && mobileMatches(inq.phone, memberData.phone));
+          const matchesRef = Boolean(memberData.referenceNumber && inq.referenceNumber === memberData.referenceNumber);
+          if ((matchesRef || (matchesPhone && inq.courseSlug === targetGroupMeta.courseSlug)) && inq.batchId !== groupId) {
+            changed = true;
+            const updatedInq = { ...inq, batchId: groupId, batchName: resolvedBatchName, updatedAt: now };
+            saveInquiryToSupabase(updatedInq).catch(console.warn);
+            return updatedInq;
+          }
+          return inq;
+        });
+        if (changed) persistInquiriesSafely(next);
+        return next;
+      });
+      setMockTestRegistrations((prev) => {
+        let changed = false;
+        const next = prev.map((reg) => {
+          const matchesPhone = Boolean(memberData.phone && reg.phone && mobileMatches(reg.phone, memberData.phone));
+          const matchesRef = Boolean(memberData.referenceNumber && reg.referenceNumber === memberData.referenceNumber);
+          if ((matchesRef || (matchesPhone && reg.courseSlug === targetGroupMeta.courseSlug)) && reg.batchId !== groupId) {
+            changed = true;
+            const updatedReg = { ...reg, batchId: groupId, batchName: resolvedBatchName, updatedAt: now };
+            saveMockRegistrationToSupabase(updatedReg).catch(console.warn);
+            return updatedReg;
+          }
+          return reg;
+        });
+        if (changed) {
+          try {
+            localStorage.setItem(STORAGE_KEYS.MOCK_REGISTRATIONS, JSON.stringify(next));
+          } catch {}
+        }
+        return next;
+      });
+    }
   };
 
   const bulkAddMembersToGroup = (
@@ -2081,16 +2220,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     if (addedList.length > 0) {
-      setStudentGroups((prev) =>
-        prev.map((g) => {
+      setStudentGroups((prev) => {
+        const next = prev.map((g) => {
           if (g.id === groupId) {
             const updatedGroup = { ...g, members: [...g.members, ...addedList], updatedAt: now };
             saveStudentGroupToSupabase(updatedGroup).catch(console.warn);
             return updatedGroup;
           }
           return g;
-        })
-      );
+        });
+        try {
+          localStorage.setItem(STORAGE_KEYS.GROUPS, JSON.stringify(next));
+        } catch {}
+        return next;
+      });
     }
 
     return addedList.length;
@@ -2184,8 +2327,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const removeMemberFromGroup = (groupId: string, memberId: string) => {
     const now = new Date().toISOString();
-    setStudentGroups((prev) =>
-      prev.map((g) => {
+    const sourceGroup = studentGroups.find((g) => g.id === groupId);
+    const removedMember = sourceGroup?.members.find((m) => m.id === memberId);
+
+    setStudentGroups((prev) => {
+      const next = prev.map((g) => {
         if (g.id === groupId) {
           const updatedGroup = {
             ...g,
@@ -2196,8 +2342,53 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           return updatedGroup;
         }
         return g;
-      })
-    );
+      });
+      try {
+        localStorage.setItem(STORAGE_KEYS.GROUPS, JSON.stringify(next));
+      } catch {}
+      return next;
+    });
+
+    if (removedMember) {
+      setInquiries((prev) => {
+        let changed = false;
+        const next = prev.map((inq) => {
+          const matches =
+            (removedMember.referenceNumber && inq.referenceNumber === removedMember.referenceNumber) ||
+            (removedMember.phone && inq.phone && mobileMatches(inq.phone, removedMember.phone));
+          if (matches && inq.batchId === groupId) {
+            changed = true;
+            const nextInq = { ...inq, batchId: undefined, batchName: undefined, updatedAt: now };
+            saveInquiryToSupabase(nextInq).catch(console.warn);
+            return nextInq;
+          }
+          return inq;
+        });
+        if (changed) persistInquiriesSafely(next);
+        return next;
+      });
+      setMockTestRegistrations((prev) => {
+        let changed = false;
+        const next = prev.map((reg) => {
+          const matches =
+            (removedMember.referenceNumber && reg.referenceNumber === removedMember.referenceNumber) ||
+            (removedMember.phone && reg.phone && mobileMatches(reg.phone, removedMember.phone));
+          if (matches && reg.batchId === groupId) {
+            changed = true;
+            const nextReg = { ...reg, batchId: undefined, batchName: undefined, updatedAt: now };
+            saveMockRegistrationToSupabase(nextReg).catch(console.warn);
+            return nextReg;
+          }
+          return reg;
+        });
+        if (changed) {
+          try {
+            localStorage.setItem(STORAGE_KEYS.MOCK_REGISTRATIONS, JSON.stringify(next));
+          } catch {}
+        }
+        return next;
+      });
+    }
   };
 
   const assignInquiryBatch = (
@@ -2209,21 +2400,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const targetInquiry = inquiries.find((i) => i.id === inquiryId);
     if (!targetInquiry) return;
 
+    const prevBatchId = targetInquiry.batchId;
     const cleanBatchId = batchId && batchId !== 'NONE' && batchId !== 'ALL' ? batchId : '';
     const targetGroup = cleanBatchId ? studentGroups.find((g) => g.id === cleanBatchId) : undefined;
     const targetBatchName = targetGroup ? targetGroup.name || targetGroup.title : undefined;
 
-    setInquiries((prev) =>
-      prev.map((inq) => {
-        if (inq.id !== inquiryId) return inq;
+    setInquiries((prev) => {
+      const next = prev.map((inq) => {
+        const isTarget = inq.id === inquiryId;
+        const isSamePhoneAndCourse =
+          Boolean(targetInquiry.phone && inq.phone && mobileMatches(inq.phone, targetInquiry.phone)) &&
+          inq.courseSlug === targetInquiry.courseSlug;
+        if (!isTarget && !isSamePhoneAndCourse) return inq;
         const notes = inq.adminNotes ? [...inq.adminNotes] : [];
-        notes.push({
-          date: new Date().toLocaleDateString(),
-          text: targetGroup
-            ? `Assigned to batch "${targetBatchName}".`
-            : 'Batch assignment cleared (Unassigned).',
-          by: currentUser?.name || 'Administrator',
-        });
+        if (isTarget) {
+          notes.push({
+            date: new Date().toLocaleDateString(),
+            text: targetGroup
+              ? `Assigned to batch "${targetBatchName}".`
+              : 'Batch assignment cleared (Unassigned).',
+            by: currentUser?.name || 'Administrator',
+          });
+        }
         const updated: AdmissionInquiry = {
           ...inq,
           batchId: targetGroup?.id,
@@ -2233,25 +2431,38 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         };
         saveInquiryToSupabase(updated).catch(console.warn);
         return updated;
-      })
-    );
+      });
+      persistInquiriesSafely(next);
+      return next;
+    });
 
-    // Also update mirrored MockTestRegistration if one corresponds to this inquiry
-    setMockTestRegistrations((prev) =>
-      prev.map((reg) => {
+    // Also update mirrored or same-student MockTestRegistration(s)
+    setMockTestRegistrations((prev) => {
+      let changed = false;
+      const next = prev.map((reg) => {
         const isMirror =
           targetInquiry.id === `inq-${reg.id}` ||
-          (targetInquiry.referenceNumber && reg.referenceNumber === targetInquiry.referenceNumber);
+          (targetInquiry.referenceNumber && reg.referenceNumber === targetInquiry.referenceNumber) ||
+          (Boolean(targetInquiry.phone && reg.phone && mobileMatches(reg.phone, targetInquiry.phone)) &&
+            reg.courseSlug === targetInquiry.courseSlug);
         if (!isMirror) return reg;
+        changed = true;
         const nextReg: MockTestRegistration = {
           ...reg,
           batchId: targetGroup?.id,
           batchName: targetBatchName,
+          updatedAt: now,
         };
         saveMockRegistrationToSupabase(nextReg).catch(console.warn);
         return nextReg;
-      })
-    );
+      });
+      if (changed) {
+        try {
+          localStorage.setItem(STORAGE_KEYS.MOCK_REGISTRATIONS, JSON.stringify(next));
+        } catch {}
+      }
+      return next;
+    });
 
     const parsedSubjects =
       targetInquiry.enrolledSubjects && targetInquiry.enrolledSubjects.length > 0
@@ -2273,11 +2484,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         m.studentId &&
         m.studentId.toLowerCase() === targetInquiry.assignedStudentId.toLowerCase());
 
-    setStudentGroups((prev) =>
-      prev.map((g) => {
+    setStudentGroups((prev) => {
+      const next = prev.map((g) => {
         const hasMember = g.members.some(studentMatches);
         if (!targetGroup) {
-          if (hasMember && g.courseSlug === targetInquiry.courseSlug) {
+          if (hasMember && (g.id === prevBatchId || g.courseSlug === targetInquiry.courseSlug)) {
             const nextGroup = {
               ...g,
               members: g.members.filter((m) => !studentMatches(m)),
@@ -2329,7 +2540,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (
           options?.replaceOtherCourseBatches !== false &&
           hasMember &&
-          (g.courseSlug === targetInquiry.courseSlug || g.courseSlug === targetGroup.courseSlug)
+          (g.id === prevBatchId || g.courseSlug === targetInquiry.courseSlug || g.courseSlug === targetGroup.courseSlug)
         ) {
           const nextGroup = {
             ...g,
@@ -2341,8 +2552,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
 
         return g;
-      })
-    );
+      });
+      try {
+        localStorage.setItem(STORAGE_KEYS.GROUPS, JSON.stringify(next));
+      } catch {}
+      return next;
+    });
   };
 
   const assignMockRegistrationBatch = (regId: string, batchId: string) => {
@@ -2350,17 +2565,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const targetReg = mockTestRegistrations.find((r) => r.id === regId);
     if (!targetReg) return;
 
+    const prevBatchId = targetReg.batchId;
     const cleanBatchId = batchId && batchId !== 'NONE' && batchId !== 'ALL' ? batchId : '';
     const targetGroup = cleanBatchId ? studentGroups.find((g) => g.id === cleanBatchId) : undefined;
     const targetBatchName = targetGroup ? targetGroup.name || targetGroup.title : undefined;
 
     setMockTestRegistrations((prev) => {
       const next = prev.map((r) => {
-        if (r.id !== regId) return r;
+        const isTarget = r.id === regId;
+        const isSameStudentCourse =
+          Boolean(targetReg.phone && r.phone && mobileMatches(r.phone, targetReg.phone)) &&
+          r.courseSlug === targetReg.courseSlug;
+        if (!isTarget && !isSameStudentCourse) return r;
         const updated: MockTestRegistration = {
           ...r,
           batchId: targetGroup?.id,
           batchName: targetBatchName,
+          updatedAt: now,
         };
         saveMockRegistrationToSupabase(updated).catch(console.warn);
         return updated;
@@ -2371,13 +2592,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return next;
     });
 
-    // Also update mirrored AdmissionInquiry if present
-    setInquiries((prev) =>
-      prev.map((inq) => {
+    // Also update mirrored or same-student AdmissionInquiry (matching phone + courseSlug too, e.g. SSS-ADM-* + MOCK-REG-*)
+    setInquiries((prev) => {
+      let changed = false;
+      const next = prev.map((inq) => {
         const isMirror =
           inq.id === `inq-${regId}` ||
-          (targetReg.referenceNumber && inq.referenceNumber === targetReg.referenceNumber);
+          (targetReg.referenceNumber && inq.referenceNumber === targetReg.referenceNumber) ||
+          (Boolean(targetReg.phone && inq.phone && mobileMatches(inq.phone, targetReg.phone)) &&
+            inq.courseSlug === targetReg.courseSlug);
         if (!isMirror) return inq;
+        changed = true;
         const nextInq: AdmissionInquiry = {
           ...inq,
           batchId: targetGroup?.id,
@@ -2386,8 +2611,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         };
         saveInquiryToSupabase(nextInq).catch(console.warn);
         return nextInq;
-      })
-    );
+      });
+      if (changed) persistInquiriesSafely(next);
+      return next;
+    });
 
     const regMatches = (m: StudentGroupMember) =>
       (targetReg.referenceNumber && m.referenceNumber === targetReg.referenceNumber) ||
@@ -2396,11 +2623,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         m.studentId &&
         m.studentId.toLowerCase() === targetReg.studentRollNo.toLowerCase());
 
-    setStudentGroups((prev) =>
-      prev.map((g) => {
+    setStudentGroups((prev) => {
+      const next = prev.map((g) => {
         const hasMember = g.members.some(regMatches);
         if (!targetGroup) {
-          if (hasMember && g.courseSlug === targetReg.courseSlug) {
+          if (hasMember && (g.id === prevBatchId || g.courseSlug === targetReg.courseSlug)) {
             const nextGroup = {
               ...g,
               members: g.members.filter((m) => !regMatches(m)),
@@ -2452,7 +2679,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
         if (
           hasMember &&
-          (g.courseSlug === targetReg.courseSlug || g.courseSlug === targetGroup.courseSlug)
+          (g.id === prevBatchId || g.courseSlug === targetReg.courseSlug || g.courseSlug === targetGroup.courseSlug)
         ) {
           const nextGroup = {
             ...g,
@@ -2464,8 +2691,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
 
         return g;
-      })
-    );
+      });
+      try {
+        localStorage.setItem(STORAGE_KEYS.GROUPS, JSON.stringify(next));
+      } catch {}
+      return next;
+    });
   };
 
   const moveMemberToBatch = (fromGroupId: string, memberId: string, toGroupId: string) => {
@@ -2688,18 +2919,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     fetchMockRegistrationsFromSupabase(false).then((remoteRegs) => {
       if (remoteRegs && remoteRegs.length > 0) {
-        const deletedSet = getDeletedIdsSet('mockRegistrations');
         setMockTestRegistrations((localRegs) => {
-          const map = new Map<string, MockTestRegistration>();
-          localRegs.forEach((r) => {
-            if (!deletedSet.has(r.id)) map.set(r.id, r);
-          });
-          remoteRegs.forEach((r) => {
-            if (!deletedSet.has(r.id)) map.set(r.id, r);
-          });
-          const merged = Array.from(map.values());
+          const merged = mergeRegistrationLists(localRegs, remoteRegs);
           try {
             localStorage.setItem(STORAGE_KEYS.MOCK_REGISTRATIONS, JSON.stringify(merged));
+          } catch {}
+          return merged;
+        });
+      }
+    });
+
+    fetchStudentGroupsFromSupabase().then((remoteGroups) => {
+      if (remoteGroups && remoteGroups.length > 0) {
+        setStudentGroups((localGroups) => {
+          const merged = mergeStudentGroupLists(localGroups, remoteGroups);
+          try {
+            localStorage.setItem(STORAGE_KEYS.GROUPS, JSON.stringify(merged));
           } catch {}
           return merged;
         });
@@ -3322,54 +3557,99 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const getStudentLiveBatches = (): StudentGroup[] => {
     if (!currentUser || currentUser.role !== 'student') return [];
     const matchedGroupIds = new Set<string>();
+    const matchedBatchNames = new Set<string>();
+    const userPhone = (currentUser.phone || '').trim();
+    const userIdClean = (currentUser.studentId || '').trim().toLowerCase();
+    const userEmailClean = (currentUser.email || '').trim().toLowerCase();
 
     // Include batches directly where student appears as a member
     studentGroups.forEach((g) => {
       const inMembers = g.members.some(
         (m) =>
-          (currentUser.phone && mobileMatches(m.phone, currentUser.phone)) ||
-          (currentUser.studentId && m.phone && mobileMatches(m.phone, currentUser.studentId)) ||
-          (currentUser.studentId &&
-            m.studentId &&
-            m.studentId.toLowerCase() === currentUser.studentId.toLowerCase())
+          (userPhone && m.phone && mobileMatches(m.phone, userPhone)) ||
+          (userIdClean && m.phone && mobileMatches(m.phone, userIdClean)) ||
+          (userIdClean &&
+            ((m.studentId && m.studentId.toLowerCase() === userIdClean) ||
+              (m.rollNumber && m.rollNumber.toLowerCase() === userIdClean) ||
+              (m.referenceNumber && m.referenceNumber.toLowerCase() === userIdClean))) ||
+          (userEmailClean && m.email && m.email.trim().toLowerCase() === userEmailClean)
       );
       if (inMembers) matchedGroupIds.add(g.id);
     });
 
-    // Live check verified/enrolled inquiries & mock registrations matching this student
+    let hasStudentInquiryOrReg = false;
+
+    // Live check inquiries & mock registrations matching this student
     inquiries.forEach((inq) => {
-      if (!inq.batchId) return;
       const matches =
-        (currentUser.phone && inq.phone && mobileMatches(inq.phone, currentUser.phone)) ||
-        (currentUser.studentId && inq.phone && mobileMatches(inq.phone, currentUser.studentId)) ||
-        (currentUser.studentId &&
-          inq.assignedStudentId &&
-          inq.assignedStudentId.toLowerCase() === currentUser.studentId.toLowerCase());
-      if (matches) matchedGroupIds.add(inq.batchId);
+        (userPhone && inq.phone && mobileMatches(inq.phone, userPhone)) ||
+        (userIdClean && inq.phone && mobileMatches(inq.phone, userIdClean)) ||
+        (userIdClean &&
+          ((inq.assignedStudentId && inq.assignedStudentId.toLowerCase() === userIdClean) ||
+            (inq.referenceNumber && inq.referenceNumber.toLowerCase() === userIdClean))) ||
+        (userEmailClean && inq.email && inq.email.trim().toLowerCase() === userEmailClean);
+      if (!matches) return;
+      hasStudentInquiryOrReg = true;
+      if (inq.batchId) matchedGroupIds.add(inq.batchId);
+      if (inq.batchName) matchedBatchNames.add(inq.batchName.trim().toLowerCase());
     });
 
     mockTestRegistrations.forEach((reg) => {
-      if (!reg.batchId) return;
       const matches =
-        (currentUser.phone && reg.phone && mobileMatches(reg.phone, currentUser.phone)) ||
-        (currentUser.studentId && reg.phone && mobileMatches(reg.phone, currentUser.studentId));
-      if (matches) matchedGroupIds.add(reg.batchId);
+        (userPhone && reg.phone && mobileMatches(reg.phone, userPhone)) ||
+        (userIdClean && reg.phone && mobileMatches(reg.phone, userIdClean)) ||
+        (userIdClean &&
+          ((reg.referenceNumber && reg.referenceNumber.toLowerCase() === userIdClean) ||
+            (reg.studentRollNo && reg.studentRollNo.toLowerCase() === userIdClean))) ||
+        (userEmailClean && reg.email && reg.email.trim().toLowerCase() === userEmailClean);
+      if (!matches) return;
+      hasStudentInquiryOrReg = true;
+      if (reg.batchId) matchedGroupIds.add(reg.batchId);
+      if (reg.batchName) matchedBatchNames.add(reg.batchName.trim().toLowerCase());
     });
 
-    // Fallback to session profile batch IDs if live groups haven't been created yet
-    if (matchedGroupIds.size === 0) {
+    // Fallback to session profile batch IDs only for demo users or when no live record overrides
+    if (matchedGroupIds.size === 0 && !hasStudentInquiryOrReg) {
       const fromProfile = currentUser.batchIds || (currentUser.batchId ? [currentUser.batchId] : []);
       fromProfile.forEach((id) => matchedGroupIds.add(id));
     }
 
-    return studentGroups.filter((g) => matchedGroupIds.has(g.id));
+    return studentGroups.filter(
+      (g) =>
+        matchedGroupIds.has(g.id) ||
+        matchedBatchNames.has((g.name || g.title || '').trim().toLowerCase()) ||
+        matchedBatchNames.has((g.title || '').trim().toLowerCase())
+    );
   };
 
   const getStudentLiveBatchIds = (): string[] => {
     if (!currentUser || currentUser.role !== 'student') return [];
     const liveIds = getStudentLiveBatches().map((g) => g.id);
+    if (liveIds.length > 0) return Array.from(new Set(liveIds));
+    const userPhone = (currentUser.phone || '').trim();
+    const userIdClean = (currentUser.studentId || '').trim().toLowerCase();
+    const directRecordBatchIds: string[] = [];
+    inquiries.forEach((inq) => {
+      if (!inq.batchId) return;
+      if (
+        (userPhone && inq.phone && mobileMatches(inq.phone, userPhone)) ||
+        (userIdClean && (inq.referenceNumber?.toLowerCase() === userIdClean || inq.assignedStudentId?.toLowerCase() === userIdClean))
+      ) {
+        directRecordBatchIds.push(inq.batchId);
+      }
+    });
+    mockTestRegistrations.forEach((reg) => {
+      if (!reg.batchId) return;
+      if (
+        (userPhone && reg.phone && mobileMatches(reg.phone, userPhone)) ||
+        (userIdClean && (reg.referenceNumber?.toLowerCase() === userIdClean || reg.studentRollNo?.toLowerCase() === userIdClean))
+      ) {
+        directRecordBatchIds.push(reg.batchId);
+      }
+    });
+    if (directRecordBatchIds.length > 0) return Array.from(new Set(directRecordBatchIds));
     const fromProfile = currentUser.batchIds || (currentUser.batchId ? [currentUser.batchId] : []);
-    return Array.from(new Set([...liveIds, ...(liveIds.length === 0 ? fromProfile : [])]));
+    return Array.from(new Set(fromProfile));
   };
 
   const isStudentAllowedMaterial = (material: StudyMaterial): boolean => {
@@ -3574,18 +3854,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       const remote = await fetchMockRegistrationsFromSupabase();
       if (remote && remote.length > 0) {
-        const deletedSet = getDeletedIdsSet('mockRegistrations');
         setMockTestRegistrations((localRegs) => {
-          const map = new Map<string, MockTestRegistration>();
-          localRegs.forEach((r) => {
-            if (!deletedSet.has(r.id)) map.set(r.id, r);
-          });
-          remote.forEach((r) => {
-            if (!deletedSet.has(r.id)) map.set(r.id, r);
-          });
-          const merged = Array.from(map.values());
+          const merged = mergeRegistrationLists(localRegs, remote);
           try {
             localStorage.setItem(STORAGE_KEYS.MOCK_REGISTRATIONS, JSON.stringify(merged));
+          } catch {}
+          return merged;
+        });
+      }
+
+      const remoteGroups = await fetchStudentGroupsFromSupabase();
+      if (remoteGroups && remoteGroups.length > 0) {
+        setStudentGroups((localGroups) => {
+          const merged = mergeStudentGroupLists(localGroups, remoteGroups);
+          try {
+            localStorage.setItem(STORAGE_KEYS.GROUPS, JSON.stringify(merged));
           } catch {}
           return merged;
         });

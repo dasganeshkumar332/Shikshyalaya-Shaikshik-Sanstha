@@ -409,6 +409,97 @@ export async function deleteStudentGroupFromSupabase(id: string): Promise<boolea
   }
 }
 
+function mapRowToStudentGroup(row: any): StudentGroup {
+  if (row.raw_data && (row.raw_data.title || row.raw_data.name)) {
+    const raw = row.raw_data as StudentGroup;
+    return {
+      ...raw,
+      id: row.id || raw.id,
+      title: raw.title || raw.name || row.title || 'Academic Batch',
+      name: raw.name || raw.title || row.title || 'Academic Batch',
+      members: Array.isArray(raw.members) ? raw.members : Array.isArray(row.members) ? row.members : [],
+      broadcasts: Array.isArray(raw.broadcasts) ? raw.broadcasts : Array.isArray(row.broadcasts) ? row.broadcasts : [],
+      createdAt: raw.createdAt || row.created_at || new Date().toISOString(),
+      updatedAt: row.updated_at || raw.updatedAt || row.created_at || new Date().toISOString(),
+    };
+  }
+  const title = row.title || 'Academic Batch';
+  return {
+    id: row.id,
+    title,
+    name: title,
+    code: row.code || undefined,
+    courseSlug: row.course_slug,
+    courseName: row.course_name || 'Academic Course',
+    courseType: row.course_type || 'New Course',
+    syllabusVersion: row.syllabus_version || undefined,
+    academicLevel: row.academic_level || '1st Year',
+    shift: row.shift || 'Morning',
+    batchYear: row.batch_year || '2081/82',
+    description: row.description || undefined,
+    whatsappGroupUrl: row.whatsapp_group_url || undefined,
+    whatsappGroupLink: row.whatsapp_group_url || undefined,
+    telegramGroupUrl: row.telegram_group_url || undefined,
+    coordinatorName: row.coordinator_name || 'Academic Coordinator',
+    coordinatorPhone: row.coordinator_phone || '',
+    members: Array.isArray(row.members) ? row.members : [],
+    broadcasts: Array.isArray(row.broadcasts) ? row.broadcasts : [],
+    createdAt: row.created_at || new Date().toISOString(),
+    updatedAt: row.updated_at || row.created_at || new Date().toISOString(),
+  };
+}
+
+/**
+ * Loads student batches/groups from Supabase (student_groups table + app_storage fallback)
+ */
+export async function fetchStudentGroupsFromSupabase(): Promise<StudentGroup[] | null> {
+  try {
+    const mergedMap = new Map<string, StudentGroup>();
+
+    const upsertGroup = (grp: StudentGroup) => {
+      if (!grp?.id) return;
+      const existing = mergedMap.get(grp.id);
+      if (!existing) {
+        mergedMap.set(grp.id, grp);
+        return;
+      }
+      const existingTime = Date.parse(existing.updatedAt || existing.createdAt || '') || 0;
+      const incomingTime = Date.parse(grp.updatedAt || grp.createdAt || '') || 0;
+      mergedMap.set(grp.id, incomingTime >= existingTime ? grp : existing);
+    };
+
+    const { data, error } = await supabase
+      .from('student_groups')
+      .select('*')
+      .order('updated_at', { ascending: false });
+
+    if (!error && Array.isArray(data)) {
+      data.forEach((row: any) => upsertGroup(mapRowToStudentGroup(row)));
+    }
+
+    try {
+      const { data: fallbackRows } = await supabase
+        .from('app_storage')
+        .select('key, value')
+        .like('key', 'group:%');
+      if (Array.isArray(fallbackRows)) {
+        fallbackRows.forEach((entry: any) => {
+          if (entry?.value?.id) {
+            upsertGroup(entry.value as StudentGroup);
+          }
+        });
+      }
+    } catch {
+      // ignore fallback read errors
+    }
+
+    return mergedMap.size > 0 ? Array.from(mergedMap.values()) : null;
+  } catch (err) {
+    console.warn('[Supabase] Failed to fetch student groups:', err);
+    return null;
+  }
+}
+
 export async function clearAllStudentGroupsFromSupabase(): Promise<boolean> {
   try {
     await supabase.from('student_groups').delete().neq('id', '');
@@ -1099,38 +1190,88 @@ export async function fetchMockRegistrationsFromSupabase(forceAdminCheck = true)
     return null;
   }
   try {
+    const mergedMap = new Map<string, MockTestRegistration>();
+    const upsertReg = (incoming: MockTestRegistration) => {
+      if (!incoming?.id) return;
+      const existing = mergedMap.get(incoming.id);
+      if (!existing) {
+        mergedMap.set(incoming.id, incoming);
+        return;
+      }
+      const existingTime = Date.parse(existing.updatedAt || existing.createdAt || '') || 0;
+      const incomingTime = Date.parse(incoming.updatedAt || incoming.createdAt || '') || 0;
+      const newer = incomingTime >= existingTime ? incoming : existing;
+      const older = incomingTime >= existingTime ? existing : incoming;
+      mergedMap.set(incoming.id, {
+        ...older,
+        ...newer,
+        batchId: newer.batchId !== undefined ? newer.batchId : older.batchId,
+        batchName: newer.batchName !== undefined ? newer.batchName : older.batchName,
+      });
+    };
+
     const { data, error } = await supabase
       .from('mock_test_registrations')
       .select('*')
       .order('created_at', { ascending: false });
 
-    if (!error && data && data.length > 0) {
-      return data.map((row: any) => {
+    if (!error && Array.isArray(data)) {
+      data.forEach((row: any) => {
         if (row.raw_data && row.raw_data.referenceNumber) {
-          return row.raw_data as MockTestRegistration;
+          upsertReg({
+            ...(row.raw_data as MockTestRegistration),
+            id: row.id || row.raw_data.id,
+            status: row.status || row.raw_data.status || 'Registered',
+            createdAt: row.created_at || row.raw_data.createdAt || new Date().toISOString(),
+            updatedAt: row.raw_data.updatedAt || row.created_at,
+          });
+        } else {
+          upsertReg({
+            id: row.id,
+            referenceNumber: row.reference_number,
+            fullName: row.full_name,
+            email: row.email || '',
+            phone: row.phone,
+            courseSlug: row.course_slug,
+            courseName: row.course_name,
+            courseType: row.course_type || 'New Course',
+            semesterOrYear: row.semester_or_year || undefined,
+            enrolledSubjects: Array.isArray(row.enrolled_subjects) ? row.enrolled_subjects : [],
+            preferredMode: row.preferred_mode || 'Online',
+            shift: row.shift || '',
+            batchId: row.raw_data?.batchId || undefined,
+            batchName: row.raw_data?.batchName || undefined,
+            studentRollNo: row.student_roll_no || undefined,
+            notes: row.notes || undefined,
+            status: row.status || 'Registered',
+            createdAt: row.created_at || new Date().toISOString(),
+            updatedAt: row.raw_data?.updatedAt || row.created_at || new Date().toISOString(),
+          });
         }
-        return {
-          id: row.id,
-          referenceNumber: row.reference_number,
-          fullName: row.full_name,
-          email: row.email || '',
-          phone: row.phone,
-          courseSlug: row.course_slug,
-          courseName: row.course_name,
-          courseType: row.course_type || 'New Course',
-          semesterOrYear: row.semester_or_year || undefined,
-          enrolledSubjects: Array.isArray(row.enrolled_subjects) ? row.enrolled_subjects : [],
-          preferredMode: row.preferred_mode || 'Online',
-          shift: row.shift || '',
-          studentRollNo: row.student_roll_no || undefined,
-          notes: row.notes || undefined,
-          status: row.status || 'Registered',
-          createdAt: row.created_at || new Date().toISOString(),
-        } as MockTestRegistration;
       });
     }
 
-    return null;
+    // Also inspect app_storage fallback entries (mock_reg:* and all_mock_registrations)
+    try {
+      const { data: fallbackRows } = await supabase
+        .from('app_storage')
+        .select('key, value')
+        .or('key.like.mock_reg:%,key.eq.all_mock_registrations');
+
+      if (Array.isArray(fallbackRows)) {
+        fallbackRows.forEach((entry: any) => {
+          if (entry.key === 'all_mock_registrations' && Array.isArray(entry.value)) {
+            entry.value.forEach((reg: MockTestRegistration) => upsertReg(reg));
+          } else if (entry.key?.startsWith('mock_reg:') && entry.value?.id) {
+            upsertReg(entry.value as MockTestRegistration);
+          }
+        });
+      }
+    } catch {
+      // ignore fallback read errors
+    }
+
+    return mergedMap.size > 0 ? Array.from(mergedMap.values()) : null;
   } catch (err) {
     console.warn('[Supabase] Failed to fetch mock registrations:', err);
     return null;

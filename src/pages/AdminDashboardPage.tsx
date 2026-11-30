@@ -76,7 +76,7 @@ import {
 } from '../utils/fileStorage';
 import { DocumentViewerModal } from '../components/common/DocumentViewerModal';
 import { sortByDate, DateSortOrder } from '../utils/dateSort';
-import { normalizeMobileNumber } from '../utils/phone';
+import { normalizeMobileNumber, mobileMatches } from '../utils/phone';
 import {
   SUPABASE_PROJECT_ID,
   SUPABASE_URL,
@@ -414,6 +414,110 @@ export const AdminDashboardPage: React.FC = () => {
   const [regStudentShiftFilter, setRegStudentShiftFilter] = useState('ALL');
   const [regStudentBatchFilter, setRegStudentBatchFilter] = useState('ALL');
   const [regStudentToast, setRegStudentToast] = useState<string | null>(null);
+  const [savedBatchKey, setSavedBatchKey] = useState<string | null>(null);
+  const [floatingBatchToast, setFloatingBatchToast] = useState<string | null>(null);
+
+  const showBatchFeedback = (rowKey: string, message: string, sectionSetter?: (val: string | null) => void) => {
+    setSavedBatchKey(rowKey);
+    setFloatingBatchToast(message);
+    if (sectionSetter) sectionSetter(message);
+    window.setTimeout(() => {
+      setSavedBatchKey((curr) => (curr === rowKey ? null : curr));
+    }, 2200);
+    window.setTimeout(() => {
+      setFloatingBatchToast((curr) => (curr === message ? null : curr));
+    }, 3500);
+    if (sectionSetter) {
+      window.setTimeout(() => {
+        sectionSetter(null);
+      }, 3500);
+    }
+  };
+
+  const resolveAssignedBatchInfo = useCallback(
+    (record: {
+      batchId?: string;
+      batchName?: string;
+      courseSlug?: string;
+      phone?: string;
+      referenceNumber?: string;
+      assignedStudentId?: string;
+      studentRollNo?: string;
+    }) => {
+      if (record.batchId) {
+        const grp = studentGroups.find((g) => g.id === record.batchId);
+        return {
+          batchId: record.batchId,
+          batchName: grp ? grp.name || grp.title : record.batchName,
+        };
+      }
+      if (record.batchName) {
+        const cleanName = record.batchName.trim().toLowerCase();
+        const grp = studentGroups.find(
+          (g) => (g.name || g.title || '').trim().toLowerCase() === cleanName
+        );
+        if (grp) {
+          return { batchId: grp.id, batchName: grp.name || grp.title };
+        }
+      }
+      const memberGroup = studentGroups.find((g) => {
+        if (record.courseSlug && g.courseSlug !== record.courseSlug) return false;
+        return g.members.some(
+          (m) =>
+            (record.referenceNumber && m.referenceNumber === record.referenceNumber) ||
+            (record.phone && m.phone && mobileMatches(m.phone, record.phone)) ||
+            (record.assignedStudentId &&
+              m.studentId &&
+              m.studentId.toLowerCase() === record.assignedStudentId.toLowerCase()) ||
+            (record.studentRollNo &&
+              m.studentId &&
+              m.studentId.toLowerCase() === record.studentRollNo.toLowerCase())
+        );
+      });
+      if (memberGroup) {
+        return { batchId: memberGroup.id, batchName: memberGroup.name || memberGroup.title };
+      }
+      return { batchId: '', batchName: record.batchName || '' };
+    },
+    [studentGroups]
+  );
+
+  const renderBatchOptions = (courseSlug: string, currentBatchId?: string, currentBatchName?: string) => {
+    const hasCurrentInGroups = Boolean(currentBatchId && studentGroups.some((g) => g.id === currentBatchId));
+    const sorted = studentGroups
+      .slice()
+      .sort((a, b) => {
+        const aMatch = a.courseSlug === courseSlug ? 0 : 1;
+        const bMatch = b.courseSlug === courseSlug ? 0 : 1;
+        if (aMatch !== bMatch) return aMatch - bMatch;
+        return (a.name || a.title || '').localeCompare(b.name || b.title || '');
+      });
+
+    return (
+      <>
+        <option value="">-- Unassigned --</option>
+        {currentBatchId && !hasCurrentInGroups && (
+          <option value={currentBatchId}>{currentBatchName || 'Assigned Batch'}</option>
+        )}
+        {sorted.map((g) => {
+          const baseName = g.name || g.title || 'Academic Batch';
+          const numSuffix =
+            g.batchNumber && !baseName.toLowerCase().includes(g.batchNumber.toLowerCase())
+              ? ` • ${g.batchNumber}`
+              : '';
+          const courseHint =
+            g.courseSlug !== courseSlug && g.courseName ? ` — ${g.courseName}` : '';
+          return (
+            <option key={g.id} value={g.id}>
+              {baseName}
+              {numSuffix} ({g.shift}){courseHint}
+            </option>
+          );
+        })}
+        <option value="__create_new__">+ Create &amp; Assign New Batch...</option>
+      </>
+    );
+  };
 
   // Live Exam Timer Control & Monitoring States
   const [extendTimeModalTest, setExtendTimeModalTest] = useState<MockTest | null>(null);
@@ -644,9 +748,10 @@ export const AdminDashboardPage: React.FC = () => {
       if (regStudentShiftFilter !== 'ALL' && reg.shift !== regStudentShiftFilter) {
         return false;
       }
+      const resolvedBatch = resolveAssignedBatchInfo(reg);
       if (regStudentBatchFilter === 'UNASSIGNED') {
-        if (reg.batchId) return false;
-      } else if (regStudentBatchFilter !== 'ALL' && reg.batchId !== regStudentBatchFilter) {
+        if (resolvedBatch.batchId) return false;
+      } else if (regStudentBatchFilter !== 'ALL' && resolvedBatch.batchId !== regStudentBatchFilter) {
         return false;
       }
       if (regStudentSearch.trim()) {
@@ -658,13 +763,13 @@ export const AdminDashboardPage: React.FC = () => {
         const matchesRoll = reg.studentRollNo?.toLowerCase().includes(q) || false;
         const matchesSubject = reg.enrolledSubjects?.some((s) => s.toLowerCase().includes(q)) || false;
         const matchesCourse = reg.courseName.toLowerCase().includes(q);
-        const matchesBatch = reg.batchName?.toLowerCase().includes(q) || false;
+        const matchesBatch = resolvedBatch.batchName?.toLowerCase().includes(q) || false;
         return matchesName || matchesRef || matchesPhone || matchesEmail || matchesRoll || matchesSubject || matchesCourse || matchesBatch;
       }
       return true;
     });
     return sortByDate(filtered, (reg) => reg.createdAt, dateSortOrder, { getId: (reg) => reg.id });
-  }, [mockTestRegistrations, regStudentSearch, regStudentCourseFilter, regStudentStatusFilter, regStudentShiftFilter, regStudentBatchFilter, dateSortOrder]);
+  }, [mockTestRegistrations, regStudentSearch, regStudentCourseFilter, regStudentStatusFilter, regStudentShiftFilter, regStudentBatchFilter, dateSortOrder, resolveAssignedBatchInfo]);
 
   // Derived available Years / Semesters for admin filtering
   const adminMockTestYears = useMemo(() => {
@@ -1739,37 +1844,57 @@ export const AdminDashboardPage: React.FC = () => {
                         <p className="text-[11px] text-slate-500">{inq.academicLevel}</p>
                       </td>
                       <td className="py-3 px-4">
-                        <select
-                          value={inq.batchId || ''}
-                          onChange={(e) => {
-                            const chosenId = e.target.value;
-                            const chosen = studentGroups.find((g) => g.id === chosenId);
-                            assignInquiryBatch(inq.id, chosenId);
-                            setInquiryToastMessage(
-                              chosen
-                                ? `Assigned ${inq.fullName} to batch "${chosen.name || chosen.title}".`
-                                : `Cleared batch assignment for ${inq.fullName}.`
-                            );
-                            setTimeout(() => setInquiryToastMessage(null), 3500);
-                          }}
-                          className={`px-2 py-1 rounded-lg text-[11px] font-bold border max-w-[175px] focus:outline-none cursor-pointer ${
-                            inq.batchId
-                              ? 'bg-indigo-50 text-indigo-900 border-indigo-200'
-                              : 'bg-slate-50 text-slate-600 border-slate-200'
-                          }`}
-                        >
-                          <option value="">-- Unassigned --</option>
-                          {studentGroups
-                            .slice()
-                            .sort((a, b) =>
-                              a.courseSlug === inq.courseSlug ? -1 : b.courseSlug === inq.courseSlug ? 1 : 0
-                            )
-                            .map((g) => (
-                              <option key={g.id} value={g.id}>
-                                {g.name || g.title} ({g.shift})
-                              </option>
-                            ))}
-                        </select>
+                        {(() => {
+                          const resolved = resolveAssignedBatchInfo(inq);
+                          const rowKey = `inq-${inq.id}`;
+                          return (
+                            <div className="flex items-center gap-1.5">
+                              <select
+                                value={resolved.batchId}
+                                onChange={(e) => {
+                                  const chosenId = e.target.value;
+                                  if (chosenId === '__create_new__') {
+                                    setEditingGroup(null);
+                                    setQuickCreateBatchConfig({
+                                      defaultCourseSlug: inq.courseSlug,
+                                      onCreated: (created) => {
+                                        assignInquiryBatch(inq.id, created.id);
+                                        showBatchFeedback(
+                                          rowKey,
+                                          `Created batch "${created.name || created.title}" & assigned ${inq.fullName}.`,
+                                          setInquiryToastMessage
+                                        );
+                                      },
+                                    });
+                                    setIsGroupModalOpen(true);
+                                    return;
+                                  }
+                                  const chosen = studentGroups.find((g) => g.id === chosenId);
+                                  assignInquiryBatch(inq.id, chosenId);
+                                  showBatchFeedback(
+                                    rowKey,
+                                    chosen
+                                      ? `Assigned ${inq.fullName} to batch "${chosen.name || chosen.title}".`
+                                      : `Cleared batch assignment for ${inq.fullName}.`,
+                                    setInquiryToastMessage
+                                  );
+                                }}
+                                className={`px-2 py-1 rounded-lg text-[11px] font-bold border max-w-[185px] focus:outline-none cursor-pointer ${
+                                  resolved.batchId
+                                    ? 'bg-indigo-50 text-indigo-900 border-indigo-200'
+                                    : 'bg-slate-50 text-slate-600 border-slate-200'
+                                }`}
+                              >
+                                {renderBatchOptions(inq.courseSlug, resolved.batchId, resolved.batchName)}
+                              </select>
+                              {savedBatchKey === rowKey && (
+                                <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 rounded whitespace-nowrap">
+                                  ✓ Saved
+                                </span>
+                              )}
+                            </div>
+                          );
+                        })()}
                       </td>
                       <td className="py-3 px-4">
                         {inq.hasPaymentProof ? (
@@ -1991,46 +2116,65 @@ export const AdminDashboardPage: React.FC = () => {
                 </p>
               </div>
               <div className="flex items-center gap-2 shrink-0">
-                <select
-                  value={selectedInquiryDetail.batchId || ''}
-                  onChange={(e) => {
-                    const chosenId = e.target.value;
-                    const chosen = studentGroups.find((g) => g.id === chosenId);
-                    assignInquiryBatch(selectedInquiryDetail.id, chosenId);
-                    setAssignedBatchIdInput(chosenId);
-                    setSelectedInquiryDetail((prev: any) =>
-                      prev
-                        ? {
-                            ...prev,
-                            batchId: chosen?.id,
-                            batchName: chosen ? chosen.name || chosen.title : undefined,
-                          }
-                        : null
-                    );
-                    setVerificationSuccessToast(
-                      chosen
-                        ? `${selectedInquiryDetail.fullName} assigned to batch "${chosen.name || chosen.title}".`
-                        : `Batch assignment cleared for ${selectedInquiryDetail.fullName}.`
-                    );
-                  }}
-                  className="px-3 py-2 rounded-xl border border-indigo-300 bg-white text-xs font-bold text-slate-900 focus:ring-2 focus:ring-indigo-500 focus:outline-none max-w-[230px]"
-                >
-                  <option value="">-- Unassigned --</option>
-                  {studentGroups
-                    .slice()
-                    .sort((a, b) =>
-                      a.courseSlug === selectedInquiryDetail.courseSlug
-                        ? -1
-                        : b.courseSlug === selectedInquiryDetail.courseSlug
-                        ? 1
-                        : 0
-                    )
-                    .map((g) => (
-                      <option key={g.id} value={g.id}>
-                        {g.name || g.title} ({g.shift} • {g.batchYear})
-                      </option>
-                    ))}
-                </select>
+                {(() => {
+                  const resolved = resolveAssignedBatchInfo(selectedInquiryDetail);
+                  return (
+                    <select
+                      value={resolved.batchId}
+                      onChange={(e) => {
+                        const chosenId = e.target.value;
+                        if (chosenId === '__create_new__') {
+                          setEditingGroup(null);
+                          setQuickCreateBatchConfig({
+                            defaultCourseSlug: selectedInquiryDetail.courseSlug,
+                            onCreated: (created) => {
+                              assignInquiryBatch(selectedInquiryDetail.id, created.id);
+                              setAssignedBatchIdInput(created.id);
+                              setSelectedInquiryDetail((prev: any) =>
+                                prev
+                                  ? {
+                                      ...prev,
+                                      batchId: created.id,
+                                      batchName: created.name || created.title,
+                                    }
+                                  : null
+                              );
+                              setVerificationSuccessToast(
+                                `Created batch "${created.name || created.title}" & assigned ${selectedInquiryDetail.fullName}.`
+                              );
+                            },
+                          });
+                          setIsGroupModalOpen(true);
+                          return;
+                        }
+                        const chosen = studentGroups.find((g) => g.id === chosenId);
+                        assignInquiryBatch(selectedInquiryDetail.id, chosenId);
+                        setAssignedBatchIdInput(chosenId);
+                        setSelectedInquiryDetail((prev: any) =>
+                          prev
+                            ? {
+                                ...prev,
+                                batchId: chosen?.id,
+                                batchName: chosen ? chosen.name || chosen.title : undefined,
+                              }
+                            : null
+                        );
+                        setVerificationSuccessToast(
+                          chosen
+                            ? `${selectedInquiryDetail.fullName} assigned to batch "${chosen.name || chosen.title}".`
+                            : `Batch assignment cleared for ${selectedInquiryDetail.fullName}.`
+                        );
+                      }}
+                      className="px-3 py-2 rounded-xl border border-indigo-300 bg-white text-xs font-bold text-slate-900 focus:ring-2 focus:ring-indigo-500 focus:outline-none max-w-[245px] cursor-pointer"
+                    >
+                      {renderBatchOptions(
+                        selectedInquiryDetail.courseSlug,
+                        resolved.batchId,
+                        resolved.batchName
+                      )}
+                    </select>
+                  );
+                })()}
               </div>
             </div>
 
@@ -2877,37 +3021,57 @@ export const AdminDashboardPage: React.FC = () => {
                           </td>
 
                           <td className="py-3.5 px-4">
-                            <select
-                              value={reg.batchId || ''}
-                              onChange={(e) => {
-                                const chosenId = e.target.value;
-                                const chosen = studentGroups.find((g) => g.id === chosenId);
-                                assignMockRegistrationBatch(reg.id, chosenId);
-                                setRegStudentToast(
-                                  chosen
-                                    ? `Assigned ${reg.fullName} to batch "${chosen.name || chosen.title}".`
-                                    : `Cleared batch assignment for ${reg.fullName}.`
-                                );
-                                setTimeout(() => setRegStudentToast(null), 3000);
-                              }}
-                              className={`text-[11px] font-bold px-2 py-1 rounded-lg border max-w-[175px] focus:outline-none cursor-pointer ${
-                                reg.batchId
-                                  ? 'bg-indigo-50 text-indigo-900 border-indigo-200'
-                                  : 'bg-slate-50 text-slate-600 border-slate-200'
-                              }`}
-                            >
-                              <option value="">-- Unassigned --</option>
-                              {studentGroups
-                                .slice()
-                                .sort((a, b) =>
-                                  a.courseSlug === reg.courseSlug ? -1 : b.courseSlug === reg.courseSlug ? 1 : 0
-                                )
-                                .map((g) => (
-                                  <option key={g.id} value={g.id}>
-                                    {g.name || g.title} ({g.shift})
-                                  </option>
-                                ))}
-                            </select>
+                            {(() => {
+                              const resolved = resolveAssignedBatchInfo(reg);
+                              const rowKey = `reg-tab-${reg.id}`;
+                              return (
+                                <div className="flex items-center gap-1.5">
+                                  <select
+                                    value={resolved.batchId}
+                                    onChange={(e) => {
+                                      const chosenId = e.target.value;
+                                      if (chosenId === '__create_new__') {
+                                        setEditingGroup(null);
+                                        setQuickCreateBatchConfig({
+                                          defaultCourseSlug: reg.courseSlug,
+                                          onCreated: (created) => {
+                                            assignMockRegistrationBatch(reg.id, created.id);
+                                            showBatchFeedback(
+                                              rowKey,
+                                              `Created batch "${created.name || created.title}" & assigned ${reg.fullName}.`,
+                                              setRegStudentToast
+                                            );
+                                          },
+                                        });
+                                        setIsGroupModalOpen(true);
+                                        return;
+                                      }
+                                      const chosen = studentGroups.find((g) => g.id === chosenId);
+                                      assignMockRegistrationBatch(reg.id, chosenId);
+                                      showBatchFeedback(
+                                        rowKey,
+                                        chosen
+                                          ? `Assigned ${reg.fullName} to batch "${chosen.name || chosen.title}".`
+                                          : `Cleared batch assignment for ${reg.fullName}.`,
+                                        setRegStudentToast
+                                      );
+                                    }}
+                                    className={`text-[11px] font-bold px-2 py-1 rounded-lg border max-w-[190px] focus:outline-none cursor-pointer ${
+                                      resolved.batchId
+                                        ? 'bg-indigo-50 text-indigo-900 border-indigo-200'
+                                        : 'bg-slate-50 text-slate-600 border-slate-200'
+                                    }`}
+                                  >
+                                    {renderBatchOptions(reg.courseSlug, resolved.batchId, resolved.batchName)}
+                                  </select>
+                                  {savedBatchKey === rowKey && (
+                                    <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 rounded whitespace-nowrap">
+                                      ✓ Saved
+                                    </span>
+                                  )}
+                                </div>
+                              );
+                            })()}
                           </td>
 
                           <td className="py-3.5 px-4">
@@ -3607,6 +3771,7 @@ export const AdminDashboardPage: React.FC = () => {
       {/* Group Create/Edit Modal */}
       {isGroupModalOpen && (
         <GroupEditModal
+          key={editingGroup?.id || quickCreateBatchConfig?.defaultCourseSlug || 'new-batch'}
           group={editingGroup}
           courses={courses}
           teachers={teachers}
@@ -6460,37 +6625,57 @@ export const AdminDashboardPage: React.FC = () => {
                             </div>
                           </td>
                           <td className="py-3 px-4">
-                            <select
-                              value={reg.batchId || ''}
-                              onChange={(e) => {
-                                const chosenId = e.target.value;
-                                const chosen = studentGroups.find((g) => g.id === chosenId);
-                                assignMockRegistrationBatch(reg.id, chosenId);
-                                setMockTimerToast(
-                                  chosen
-                                    ? `Assigned ${reg.fullName} to batch "${chosen.name || chosen.title}".`
-                                    : `Cleared batch assignment for ${reg.fullName}.`
-                                );
-                                setTimeout(() => setMockTimerToast(null), 3000);
-                              }}
-                              className={`text-[11px] font-bold px-2 py-1 rounded-lg border max-w-[170px] focus:outline-none cursor-pointer ${
-                                reg.batchId
-                                  ? 'bg-indigo-50 text-indigo-900 border-indigo-200'
-                                  : 'bg-slate-50 text-slate-600 border-slate-200'
-                              }`}
-                            >
-                              <option value="">-- Unassigned --</option>
-                              {studentGroups
-                                .slice()
-                                .sort((a, b) =>
-                                  a.courseSlug === reg.courseSlug ? -1 : b.courseSlug === reg.courseSlug ? 1 : 0
-                                )
-                                .map((g) => (
-                                  <option key={g.id} value={g.id}>
-                                    {g.name || g.title} ({g.shift})
-                                  </option>
-                                ))}
-                            </select>
+                            {(() => {
+                              const resolved = resolveAssignedBatchInfo(reg);
+                              const rowKey = `mock-reg-tab-${reg.id}`;
+                              return (
+                                <div className="flex items-center gap-1.5">
+                                  <select
+                                    value={resolved.batchId}
+                                    onChange={(e) => {
+                                      const chosenId = e.target.value;
+                                      if (chosenId === '__create_new__') {
+                                        setEditingGroup(null);
+                                        setQuickCreateBatchConfig({
+                                          defaultCourseSlug: reg.courseSlug,
+                                          onCreated: (created) => {
+                                            assignMockRegistrationBatch(reg.id, created.id);
+                                            showBatchFeedback(
+                                              rowKey,
+                                              `Created batch "${created.name || created.title}" & assigned ${reg.fullName}.`,
+                                              setMockTimerToast
+                                            );
+                                          },
+                                        });
+                                        setIsGroupModalOpen(true);
+                                        return;
+                                      }
+                                      const chosen = studentGroups.find((g) => g.id === chosenId);
+                                      assignMockRegistrationBatch(reg.id, chosenId);
+                                      showBatchFeedback(
+                                        rowKey,
+                                        chosen
+                                          ? `Assigned ${reg.fullName} to batch "${chosen.name || chosen.title}".`
+                                          : `Cleared batch assignment for ${reg.fullName}.`,
+                                        setMockTimerToast
+                                      );
+                                    }}
+                                    className={`text-[11px] font-bold px-2 py-1 rounded-lg border max-w-[185px] focus:outline-none cursor-pointer ${
+                                      resolved.batchId
+                                        ? 'bg-indigo-50 text-indigo-900 border-indigo-200'
+                                        : 'bg-slate-50 text-slate-600 border-slate-200'
+                                    }`}
+                                  >
+                                    {renderBatchOptions(reg.courseSlug, resolved.batchId, resolved.batchName)}
+                                  </select>
+                                  {savedBatchKey === rowKey && (
+                                    <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 rounded whitespace-nowrap">
+                                      ✓ Saved
+                                    </span>
+                                  )}
+                                </div>
+                              );
+                            })()}
                           </td>
                           <td className="py-3 px-4">
                             <div className="flex flex-wrap gap-1 max-w-xs">
@@ -7823,6 +8008,12 @@ export const AdminDashboardPage: React.FC = () => {
               </button>
             </div>
           </div>
+        </div>
+      )}
+      {floatingBatchToast && (
+        <div className="fixed bottom-5 right-5 z-[70] bg-[#12315A] text-white px-4 py-3 rounded-2xl shadow-2xl border border-blue-400/30 flex items-center gap-2.5 text-xs font-bold animate-fadeIn">
+          <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+          <span>{floatingBatchToast}</span>
         </div>
       )}
     </div>

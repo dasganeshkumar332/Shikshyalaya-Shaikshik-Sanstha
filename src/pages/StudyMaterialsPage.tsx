@@ -37,14 +37,61 @@ export const StudyMaterialsPage: React.FC = () => {
     studyMaterials,
     courses,
     studentGroups,
+    inquiries,
+    mockTestRegistrations,
     currentUser,
     language,
     isStudentEnrolledInSubject,
     isStudentAllowedMaterial,
     isStudentBatchRestricted,
+    getStudentLiveBatches,
+    getStudentLiveBatchIds,
     subjectsMatch,
     resolveMaterialUrl,
   } = useApp();
+
+  const liveStudentBatches = getStudentLiveBatches();
+  const liveStudentBatchIds = getStudentLiveBatchIds();
+  const liveStudentBatchNames = useMemo(() => {
+    const names = liveStudentBatches
+      .map((b) => (b.name || b.title || '').trim())
+      .filter(Boolean);
+    if (names.length > 0) return Array.from(new Set(names));
+
+    if (!currentUser || currentUser.role !== 'student') return [];
+    const userPhone = (currentUser.phone || '').replace(/[^0-9]/g, '').slice(-10);
+    const userIdClean = (currentUser.studentId || '').trim().toLowerCase();
+    const fallbackNames: string[] = [];
+
+    inquiries.forEach((inq) => {
+      const inqPhone = (inq.phone || '').replace(/[^0-9]/g, '').slice(-10);
+      const matches =
+        (userPhone.length >= 7 && inqPhone === userPhone) ||
+        (userIdClean &&
+          (inq.assignedStudentId?.toLowerCase() === userIdClean ||
+            inq.referenceNumber?.toLowerCase() === userIdClean));
+      if (matches && inq.batchName) fallbackNames.push(inq.batchName.trim());
+    });
+
+    mockTestRegistrations.forEach((reg) => {
+      const regPhone = (reg.phone || '').replace(/[^0-9]/g, '').slice(-10);
+      const matches =
+        (userPhone.length >= 7 && regPhone === userPhone) ||
+        (userIdClean &&
+          (reg.referenceNumber?.toLowerCase() === userIdClean ||
+            reg.studentRollNo?.toLowerCase() === userIdClean));
+      if (matches && reg.batchName) fallbackNames.push(reg.batchName.trim());
+    });
+
+    if (fallbackNames.length > 0) return Array.from(new Set(fallbackNames));
+    const profileNames =
+      currentUser.batchNames && currentUser.batchNames.length > 0
+        ? currentUser.batchNames
+        : currentUser.batchName
+        ? [currentUser.batchName]
+        : [];
+    return Array.from(new Set(profileNames.map((n) => n.trim()).filter(Boolean)));
+  }, [liveStudentBatches, currentUser, inquiries, mockTestRegistrations]);
 
   const [searchQuery, setSearchQuery] = useState('');
 
@@ -192,15 +239,31 @@ export const StudyMaterialsPage: React.FC = () => {
   const matchesYearOrSemester = (itemYearOrSem?: string, target?: string) => {
     if (!target || target === 'ALL') return true;
     if (!itemYearOrSem) return false;
-    const a = itemYearOrSem.toLowerCase().trim();
-    const b = target.toLowerCase().trim();
+    const normalizeOrdinals = (s: string) =>
+      s
+        .toLowerCase()
+        .replace(/\bfirst\b/g, '1st')
+        .replace(/\bsecond\b/g, '2nd')
+        .replace(/\bthird\b/g, '3rd')
+        .replace(/\bfourth\b/g, '4th')
+        .replace(/\bfifth\b/g, '5th')
+        .replace(/\bsixth\b/g, '6th')
+        .replace(/\bseventh\b/g, '7th')
+        .replace(/\beighth\b/g, '8th')
+        .trim();
+
+    const a = normalizeOrdinals(itemYearOrSem);
+    const b = normalizeOrdinals(target);
+    if (!a || a === 'all' || a === 'all years' || a === 'all semesters' || a === 'common' || a === 'general') {
+      return true;
+    }
     if (a === b) return true;
     const aNorm = a.replace(/st|nd|rd|th/g, '').replace(/\s+/g, '');
     const bNorm = b.replace(/st|nd|rd|th/g, '').replace(/\s+/g, '');
     if (aNorm === bNorm) return true;
     if (a.includes('&') && a.includes(bNorm)) return true;
 
-    // Check if both mention the same number with semester/year/grade
+    // Check if both mention the same number with semester/year/grade (or just a level number like "Year 1")
     const aNum = a.match(/\d+/)?.[0];
     const bNum = b.match(/\d+/)?.[0];
     if (aNum && bNum && aNum === bNum) {
@@ -208,13 +271,15 @@ export const StudyMaterialsPage: React.FC = () => {
       const bIsSem = b.includes('sem');
       if (aIsSem && bIsSem) return true;
 
-      const aIsYear = a.includes('year');
-      const bIsYear = b.includes('year');
+      const aIsYear = a.includes('year') || a.includes('yr');
+      const bIsYear = b.includes('year') || b.includes('yr');
       if (aIsYear && bIsYear) return true;
 
       const aIsGrade = a.includes('grade');
       const bIsGrade = b.includes('grade');
       if (aIsGrade && bIsGrade) return true;
+
+      if (!aIsSem && !aIsYear && !aIsGrade) return true;
     }
 
     return false;
@@ -227,13 +292,18 @@ export const StudyMaterialsPage: React.FC = () => {
       { id: string; name: string; shift?: string; teacherDisplay?: string; isOwnBatch?: boolean }
     >();
 
-    const studentBatchIds = new Set(currentUser?.batchIds || (currentUser?.batchId ? [currentUser.batchId] : []));
+    const studentBatchIds = new Set(liveStudentBatchIds);
+    const studentBatchNameSet = new Set(liveStudentBatchNames.map((n) => n.toLowerCase()));
 
     studentGroups.forEach((g) => {
+      const baseName = (g.name || g.title || 'Academic Batch').trim();
+      const isOwn =
+        studentBatchIds.has(g.id) || studentBatchNameSet.has(baseName.toLowerCase());
       const courseMatch = draftCourse === 'ALL' || g.courseSlug === draftCourse;
       const yearMatch =
         draftYearOrSemester === 'ALL' ||
         !g.academicLevel ||
+        isOwn ||
         matchesYearOrSemester(g.academicLevel, draftYearOrSemester);
       if (!courseMatch || !yearMatch) return;
 
@@ -245,39 +315,59 @@ export const StudyMaterialsPage: React.FC = () => {
         }
       }
 
-      const baseName = g.title || g.name || 'Academic Batch';
       const batchNoSuffix =
         g.batchNumber && !baseName.toLowerCase().includes(g.batchNumber.toLowerCase())
           ? ` (Batch ${g.batchNumber})`
           : '';
+      const shiftSuffix =
+        g.shift && !baseName.toLowerCase().includes(g.shift.toLowerCase()) ? ` (${g.shift})` : '';
 
       map.set(g.id, {
         id: g.id,
-        name: `${baseName}${batchNoSuffix}`,
+        name: `${baseName}${batchNoSuffix}${shiftSuffix}`,
         shift: g.shift,
         teacherDisplay,
-        isOwnBatch: studentBatchIds.has(g.id),
+        isOwnBatch: isOwn,
       });
     });
 
     studyMaterials.forEach((m) => {
       if (!m.published || !m.batchId || m.batchId === 'ALL' || !m.batchName) return;
+      const isOwn =
+        studentBatchIds.has(m.batchId) ||
+        studentBatchNameSet.has(m.batchName.trim().toLowerCase());
       const courseMatch = draftCourse === 'ALL' || m.courseSlug === draftCourse;
       const yearMatch =
-        draftYearOrSemester === 'ALL' || matchesYearOrSemester(m.semesterOrYear, draftYearOrSemester);
+        draftYearOrSemester === 'ALL' ||
+        isOwn ||
+        matchesYearOrSemester(m.semesterOrYear, draftYearOrSemester);
       if (!courseMatch || !yearMatch) return;
       if (!map.has(m.batchId)) {
         map.set(m.batchId, {
           id: m.batchId,
           name: m.batchName,
           teacherDisplay: m.teacherName,
-          isOwnBatch: studentBatchIds.has(m.batchId),
+          isOwnBatch: isOwn,
         });
       }
     });
 
-    return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
-  }, [studentGroups, studyMaterials, draftCourse, draftYearOrSemester, draftSubject, currentUser, subjectsMatch]);
+    return Array.from(map.values()).sort((a, b) => {
+      if (Boolean(a.isOwnBatch) !== Boolean(b.isOwnBatch)) {
+        return a.isOwnBatch ? -1 : 1;
+      }
+      return a.name.localeCompare(b.name);
+    });
+  }, [
+    studentGroups,
+    studyMaterials,
+    draftCourse,
+    draftYearOrSemester,
+    draftSubject,
+    liveStudentBatchIds,
+    liveStudentBatchNames,
+    subjectsMatch,
+  ]);
 
   const getBatchDisplayLabel = (batchKey: string) => {
     if (batchKey === 'COMMON') return 'Common (All Batches)';
@@ -496,7 +586,8 @@ export const StudyMaterialsPage: React.FC = () => {
     draftSubject,
     draftAccess,
     currentUser,
-    isStudentEnrolledInSubject,
+    filterEnrolledOnly,
+    isStudentAllowedMaterial,
     subjectsMatch,
   ]);
 
@@ -714,16 +805,11 @@ export const StudyMaterialsPage: React.FC = () => {
                     <span className="text-xs text-rose-600 font-semibold">No active program</span>
                   )}
 
-                  {((currentUser.batchNames && currentUser.batchNames.length > 0) || currentUser.batchName) && (
+                  {liveStudentBatchNames.length > 0 && (
                     <>
                       <span className="text-slate-400">|</span>
                       <span className="text-slate-600 font-medium">Batch:</span>
-                      {(currentUser.batchNames && currentUser.batchNames.length > 0
-                        ? currentUser.batchNames
-                        : currentUser.batchName
-                        ? [currentUser.batchName]
-                        : []
-                      ).map((bName) => (
+                      {liveStudentBatchNames.map((bName) => (
                         <span
                           key={bName}
                           className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded text-xs font-bold bg-indigo-100 text-indigo-900 border border-indigo-300 shadow-2xs"
@@ -1503,7 +1589,7 @@ export const StudyMaterialsPage: React.FC = () => {
                               <span>
                                 Assigned exclusively to <strong>{mat.batchName || 'another batch'}</strong>
                                 {mat.teacherName ? ` (Faculty: ${mat.teacherName})` : ''}. Your enrollment is in{' '}
-                                <strong>{currentUser?.batchNames?.join(', ') || currentUser?.batchName || 'another batch'}</strong>.
+                                <strong>{liveStudentBatchNames.join(', ') || 'another batch'}</strong>.
                               </span>
                             </div>
                           )}
