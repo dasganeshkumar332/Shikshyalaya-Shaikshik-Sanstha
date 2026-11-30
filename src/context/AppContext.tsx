@@ -1278,14 +1278,61 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     };
 
+    let lastFocusSyncAt = 0;
+    const handleTabFocusOrVisible = () => {
+      if (document.visibilityState === 'hidden') return;
+      const nowMs = Date.now();
+      if (nowMs - lastFocusSyncAt < 3000) return;
+      lastFocusSyncAt = nowMs;
+
+      fetchStudentGroupsFromSupabase().then((remoteGroups) => {
+        if (remoteGroups && remoteGroups.length > 0) {
+          setStudentGroups((localGroups) => {
+            const merged = mergeStudentGroupLists(localGroups, remoteGroups);
+            try {
+              localStorage.setItem(STORAGE_KEYS.GROUPS, JSON.stringify(merged));
+            } catch {}
+            return merged;
+          });
+        }
+      });
+
+      fetchStudyMaterialsFromSupabase().then((remoteMats) => {
+        if (remoteMats && remoteMats.length > 0) {
+          const deletedSet = getDeletedIdsSet('studyMaterials');
+          setStudyMaterials((localMats) => {
+            const map = new Map<string, StudyMaterial>();
+            localMats
+              .filter((m) => !isLegacySeededMaterialId(m.id) && !deletedSet.has(m.id))
+              .forEach((m) => map.set(m.id, m));
+            remoteMats
+              .filter((m) => !isLegacySeededMaterialId(m.id) && !deletedSet.has(m.id))
+              .forEach((remote) => {
+                const existing = map.get(remote.id);
+                const mergedUrl =
+                  existing?.downloadUrl && existing.downloadUrl !== IDB_MARKER
+                    ? existing.downloadUrl
+                    : remote.downloadUrl || existing?.downloadUrl;
+                map.set(remote.id, { ...remote, ...existing, downloadUrl: mergedUrl });
+              });
+            return Array.from(map.values());
+          });
+        }
+      });
+    };
+
     window.addEventListener('storage', handleStorageChange);
     window.addEventListener('mock_test_registered', handleCustomMockReg);
     window.addEventListener('mock_test_timer_changed', handleCustomTimerChanged);
+    window.addEventListener('focus', handleTabFocusOrVisible);
+    document.addEventListener('visibilitychange', handleTabFocusOrVisible);
 
     return () => {
       window.removeEventListener('storage', handleStorageChange);
       window.removeEventListener('mock_test_registered', handleCustomMockReg);
       window.removeEventListener('mock_test_timer_changed', handleCustomTimerChanged);
+      window.removeEventListener('focus', handleTabFocusOrVisible);
+      document.removeEventListener('visibilitychange', handleTabFocusOrVisible);
     };
   }, []);
 
@@ -2294,19 +2341,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
 
     if (newMembers.length > 0) {
-      setStudentGroups((prev) =>
-        prev.map((g) => {
+      setStudentGroups((prev) => {
+        const next = prev.map((g) => {
           if (g.id === groupId) {
             const updatedGroup = { ...g, members: [...g.members, ...newMembers], updatedAt: now };
             saveStudentGroupToSupabase(updatedGroup).catch(console.warn);
             return updatedGroup;
           }
           return g;
-        })
-      );
+        });
+        try {
+          localStorage.setItem(STORAGE_KEYS.GROUPS, JSON.stringify(next));
+        } catch {}
+        return next;
+      });
       const candIds = new Set(candidates.map((c) => c.id));
-      setInquiries((prev) =>
-        prev.map((inq) => {
+      const candPhones = candidates.map((c) => c.phone).filter(Boolean);
+      setInquiries((prev) => {
+        const next = prev.map((inq) => {
           if (candIds.has(inq.id)) {
             const nextInq = {
               ...inq,
@@ -2318,8 +2370,36 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             return nextInq;
           }
           return inq;
-        })
-      );
+        });
+        persistInquiriesSafely(next);
+        return next;
+      });
+      setMockTestRegistrations((prev) => {
+        let changed = false;
+        const next = prev.map((reg) => {
+          const matchesCand =
+            candidates.some((c) => c.referenceNumber && reg.referenceNumber === c.referenceNumber) ||
+            (reg.courseSlug === targetGroup.courseSlug && candPhones.some((p) => mobileMatches(p, reg.phone)));
+          if (matchesCand) {
+            changed = true;
+            const nextReg = {
+              ...reg,
+              batchId: targetGroup.id,
+              batchName: targetGroup.name || targetGroup.title,
+              updatedAt: now,
+            };
+            saveMockRegistrationToSupabase(nextReg).catch(console.warn);
+            return nextReg;
+          }
+          return reg;
+        });
+        if (changed) {
+          try {
+            localStorage.setItem(STORAGE_KEYS.MOCK_REGISTRATIONS, JSON.stringify(next));
+          } catch {}
+        }
+        return next;
+      });
     }
 
     return newMembers.length;
@@ -2711,8 +2791,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     const targetBatchName = targetGroup.name || targetGroup.title;
 
-    setStudentGroups((prev) =>
-      prev.map((g) => {
+    setStudentGroups((prev) => {
+      const next = prev.map((g) => {
         if (g.id === fromGroupId) {
           const updatedFrom = {
             ...g,
@@ -2747,16 +2827,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           return updatedTo;
         }
         return g;
-      })
-    );
+      });
+      try {
+        localStorage.setItem(STORAGE_KEYS.GROUPS, JSON.stringify(next));
+      } catch {}
+      return next;
+    });
 
     // Sync matching inquiries & mock registrations
-    setInquiries((prev) =>
-      prev.map((inq) => {
+    setInquiries((prev) => {
+      let changed = false;
+      const next = prev.map((inq) => {
         const matches =
           (sourceMember.referenceNumber && inq.referenceNumber === sourceMember.referenceNumber) ||
           (sourceMember.phone && inq.phone && mobileMatches(inq.phone, sourceMember.phone));
         if (matches && (inq.batchId === fromGroupId || !inq.batchId || inq.courseSlug === targetGroup.courseSlug)) {
+          changed = true;
           const nextInq = {
             ...inq,
             batchId: targetGroup.id,
@@ -2767,8 +2853,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           return nextInq;
         }
         return inq;
-      })
-    );
+      });
+      if (changed) persistInquiriesSafely(next);
+      return next;
+    });
 
     setMockTestRegistrations((prev) => {
       let changed = false;
@@ -3554,102 +3642,212 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return true;
   };
 
-  const getStudentLiveBatches = (): StudentGroup[] => {
-    if (!currentUser || currentUser.role !== 'student') return [];
-    const matchedGroupIds = new Set<string>();
-    const matchedBatchNames = new Set<string>();
-    const userPhone = (currentUser.phone || '').trim();
-    const userIdClean = (currentUser.studentId || '').trim().toLowerCase();
-    const userEmailClean = (currentUser.email || '').trim().toLowerCase();
+  const normalizeBatchLabel = (value?: string): string =>
+    (value || '').trim().toLowerCase().replace(/\s+/g, ' ');
 
-    // Include batches directly where student appears as a member
+  const resolveStudentBatchContext = (user: UserProfile | null) => {
+    if (!user || user.role !== 'student') {
+      return {
+        groups: [] as StudentGroup[],
+        batchIds: [] as string[],
+        batchNames: [] as string[],
+        normalizedBatchNames: new Set<string>(),
+        resolvedPhone: undefined as string | undefined,
+      };
+    }
+
+    const phones = new Set<string>();
+    const ids = new Set<string>();
+    const emails = new Set<string>();
+
+    const addPhone = (p?: string) => {
+      const clean = normalizeMobileNumber(p);
+      if (clean.length >= 7) phones.add(clean);
+    };
+    const addId = (id?: string) => {
+      const clean = (id || '').trim().toLowerCase();
+      if (clean && !clean.includes('@')) ids.add(clean);
+    };
+    const addEmail = (em?: string) => {
+      const clean = (em || '').trim().toLowerCase();
+      if (clean && clean.includes('@') && !clean.endsWith('@student.shikshyalaya.edu.np')) {
+        emails.add(clean);
+      }
+    };
+
+    addPhone(user.phone);
+    addPhone(user.studentId);
+    addId(user.studentId);
+    addEmail(user.email);
+
+    const recordMatches = (rec: {
+      phone?: string;
+      studentId?: string;
+      assignedStudentId?: string;
+      referenceNumber?: string;
+      rollNumber?: string;
+      studentRollNo?: string;
+      email?: string;
+    }) => {
+      if (rec.phone) {
+        for (const p of phones) {
+          if (mobileMatches(rec.phone, p)) return true;
+        }
+      }
+      const candidates = [
+        rec.studentId,
+        rec.assignedStudentId,
+        rec.referenceNumber,
+        rec.rollNumber,
+        rec.studentRollNo,
+      ];
+      for (const c of candidates) {
+        const clean = (c || '').trim().toLowerCase();
+        if (clean && ids.has(clean)) return true;
+      }
+      if (rec.email) {
+        const em = rec.email.trim().toLowerCase();
+        if (em && emails.has(em)) return true;
+      }
+      return false;
+    };
+
+    // Two-pass expansion so SSS-ADM-* <-> mobile <-> MOCK-REG-* <-> group member all cross-link
+    for (let pass = 0; pass < 2; pass++) {
+      inquiries.forEach((inq) => {
+        if (!recordMatches(inq)) return;
+        addPhone(inq.phone);
+        addId(inq.assignedStudentId);
+        addId(inq.referenceNumber);
+        addEmail(inq.email);
+      });
+      mockTestRegistrations.forEach((reg) => {
+        if (!recordMatches(reg)) return;
+        addPhone(reg.phone);
+        addId(reg.referenceNumber);
+        addId(reg.studentRollNo);
+        addEmail(reg.email);
+      });
+      studentGroups.forEach((g) => {
+        g.members.forEach((m) => {
+          if (!recordMatches(m)) return;
+          addPhone(m.phone);
+          addId(m.studentId);
+          addId(m.rollNumber);
+          addId(m.referenceNumber);
+          addEmail(m.email);
+        });
+      });
+    }
+
+    const matchedGroupIds = new Set<string>();
+    const directBatchIds = new Set<string>();
+    const directBatchNames = new Set<string>();
+    const normalizedBatchNames = new Set<string>();
+
+    const recordBatch = (bId?: string, bName?: string) => {
+      if (bId && bId !== 'ALL' && bId !== 'NONE') {
+        matchedGroupIds.add(bId);
+        directBatchIds.add(bId);
+      }
+      if (bName && bName.trim()) {
+        const trimmed = bName.trim();
+        directBatchNames.add(trimmed);
+        normalizedBatchNames.add(normalizeBatchLabel(trimmed));
+      }
+    };
+
+    let hasLiveStudentRecord = false;
+
     studentGroups.forEach((g) => {
-      const inMembers = g.members.some(
-        (m) =>
-          (userPhone && m.phone && mobileMatches(m.phone, userPhone)) ||
-          (userIdClean && m.phone && mobileMatches(m.phone, userIdClean)) ||
-          (userIdClean &&
-            ((m.studentId && m.studentId.toLowerCase() === userIdClean) ||
-              (m.rollNumber && m.rollNumber.toLowerCase() === userIdClean) ||
-              (m.referenceNumber && m.referenceNumber.toLowerCase() === userIdClean))) ||
-          (userEmailClean && m.email && m.email.trim().toLowerCase() === userEmailClean)
-      );
-      if (inMembers) matchedGroupIds.add(g.id);
+      const matchedMembers = g.members.filter((m) => recordMatches(m));
+      if (matchedMembers.length > 0) {
+        hasLiveStudentRecord = true;
+        recordBatch(g.id, g.name || g.title);
+        matchedMembers.forEach((m) => recordBatch(m.batchId, m.batchName));
+      }
     });
 
-    let hasStudentInquiryOrReg = false;
-
-    // Live check inquiries & mock registrations matching this student
     inquiries.forEach((inq) => {
-      const matches =
-        (userPhone && inq.phone && mobileMatches(inq.phone, userPhone)) ||
-        (userIdClean && inq.phone && mobileMatches(inq.phone, userIdClean)) ||
-        (userIdClean &&
-          ((inq.assignedStudentId && inq.assignedStudentId.toLowerCase() === userIdClean) ||
-            (inq.referenceNumber && inq.referenceNumber.toLowerCase() === userIdClean))) ||
-        (userEmailClean && inq.email && inq.email.trim().toLowerCase() === userEmailClean);
-      if (!matches) return;
-      hasStudentInquiryOrReg = true;
-      if (inq.batchId) matchedGroupIds.add(inq.batchId);
-      if (inq.batchName) matchedBatchNames.add(inq.batchName.trim().toLowerCase());
+      if (!recordMatches(inq)) return;
+      hasLiveStudentRecord = true;
+      recordBatch(inq.batchId, inq.batchName);
     });
 
     mockTestRegistrations.forEach((reg) => {
-      const matches =
-        (userPhone && reg.phone && mobileMatches(reg.phone, userPhone)) ||
-        (userIdClean && reg.phone && mobileMatches(reg.phone, userIdClean)) ||
-        (userIdClean &&
-          ((reg.referenceNumber && reg.referenceNumber.toLowerCase() === userIdClean) ||
-            (reg.studentRollNo && reg.studentRollNo.toLowerCase() === userIdClean))) ||
-        (userEmailClean && reg.email && reg.email.trim().toLowerCase() === userEmailClean);
-      if (!matches) return;
-      hasStudentInquiryOrReg = true;
-      if (reg.batchId) matchedGroupIds.add(reg.batchId);
-      if (reg.batchName) matchedBatchNames.add(reg.batchName.trim().toLowerCase());
+      if (!recordMatches(reg)) return;
+      hasLiveStudentRecord = true;
+      recordBatch(reg.batchId, reg.batchName);
     });
 
-    // Fallback to session profile batch IDs only for demo users or when no live record overrides
-    if (matchedGroupIds.size === 0 && !hasStudentInquiryOrReg) {
-      const fromProfile = currentUser.batchIds || (currentUser.batchId ? [currentUser.batchId] : []);
-      fromProfile.forEach((id) => matchedGroupIds.add(id));
+    if (matchedGroupIds.size === 0 && !hasLiveStudentRecord) {
+      const fromIds = user.batchIds || (user.batchId ? [user.batchId] : []);
+      const fromNames = user.batchNames || (user.batchName ? [user.batchName] : []);
+      fromIds.forEach((id) => recordBatch(id, undefined));
+      fromNames.forEach((n) => recordBatch(undefined, n));
     }
 
-    return studentGroups.filter(
-      (g) =>
-        matchedGroupIds.has(g.id) ||
-        matchedBatchNames.has((g.name || g.title || '').trim().toLowerCase()) ||
-        matchedBatchNames.has((g.title || '').trim().toLowerCase())
-    );
+    const groups = studentGroups.filter((g) => {
+      if (matchedGroupIds.has(g.id)) return true;
+      const gNameNorm = normalizeBatchLabel(g.name || g.title);
+      const gTitleNorm = normalizeBatchLabel(g.title);
+      return (
+        (Boolean(gNameNorm) && normalizedBatchNames.has(gNameNorm)) ||
+        (Boolean(gTitleNorm) && normalizedBatchNames.has(gTitleNorm))
+      );
+    });
+
+    groups.forEach((g) => recordBatch(g.id, g.name || g.title));
+
+    const firstResolvedPhone = user.phone || Array.from(phones)[0];
+
+    return {
+      groups,
+      batchIds: Array.from(directBatchIds),
+      batchNames: Array.from(directBatchNames),
+      normalizedBatchNames,
+      resolvedPhone: firstResolvedPhone,
+    };
+  };
+
+  // Automatically keep active student session enriched with resolved mobile & live batch assignments
+  useEffect(() => {
+    if (!currentUser || currentUser.role !== 'student') return;
+    const ctx = resolveStudentBatchContext(currentUser);
+    const nextPhone = currentUser.phone || ctx.resolvedPhone;
+    const nextBatchIds = ctx.batchIds;
+    const nextBatchNames = ctx.batchNames;
+
+    const prevIdsKey = (currentUser.batchIds || (currentUser.batchId ? [currentUser.batchId] : [])).join('|');
+    const nextIdsKey = nextBatchIds.join('|');
+    const prevNamesKey = (currentUser.batchNames || (currentUser.batchName ? [currentUser.batchName] : [])).join('|');
+    const nextNamesKey = nextBatchNames.join('|');
+
+    if (
+      nextPhone !== currentUser.phone ||
+      nextIdsKey !== prevIdsKey ||
+      nextNamesKey !== prevNamesKey
+    ) {
+      setCurrentUser((prev) => {
+        if (!prev || prev.role !== 'student') return prev;
+        return {
+          ...prev,
+          phone: nextPhone || prev.phone,
+          batchId: nextBatchIds[0],
+          batchName: nextBatchNames[0],
+          batchIds: nextBatchIds,
+          batchNames: nextBatchNames,
+        };
+      });
+    }
+  }, [currentUser, inquiries, mockTestRegistrations, studentGroups]);
+
+  const getStudentLiveBatches = (): StudentGroup[] => {
+    return resolveStudentBatchContext(currentUser).groups;
   };
 
   const getStudentLiveBatchIds = (): string[] => {
-    if (!currentUser || currentUser.role !== 'student') return [];
-    const liveIds = getStudentLiveBatches().map((g) => g.id);
-    if (liveIds.length > 0) return Array.from(new Set(liveIds));
-    const userPhone = (currentUser.phone || '').trim();
-    const userIdClean = (currentUser.studentId || '').trim().toLowerCase();
-    const directRecordBatchIds: string[] = [];
-    inquiries.forEach((inq) => {
-      if (!inq.batchId) return;
-      if (
-        (userPhone && inq.phone && mobileMatches(inq.phone, userPhone)) ||
-        (userIdClean && (inq.referenceNumber?.toLowerCase() === userIdClean || inq.assignedStudentId?.toLowerCase() === userIdClean))
-      ) {
-        directRecordBatchIds.push(inq.batchId);
-      }
-    });
-    mockTestRegistrations.forEach((reg) => {
-      if (!reg.batchId) return;
-      if (
-        (userPhone && reg.phone && mobileMatches(reg.phone, userPhone)) ||
-        (userIdClean && (reg.referenceNumber?.toLowerCase() === userIdClean || reg.studentRollNo?.toLowerCase() === userIdClean))
-      ) {
-        directRecordBatchIds.push(reg.batchId);
-      }
-    });
-    if (directRecordBatchIds.length > 0) return Array.from(new Set(directRecordBatchIds));
-    const fromProfile = currentUser.batchIds || (currentUser.batchId ? [currentUser.batchId] : []);
-    return Array.from(new Set(fromProfile));
+    return resolveStudentBatchContext(currentUser).batchIds;
   };
 
   const isStudentAllowedMaterial = (material: StudyMaterial): boolean => {
@@ -3659,16 +3857,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     // Common material (no specific batch set or explicitly All Batches)
     if (!material.batchId || material.batchId === 'ALL') return true;
 
-    const liveBatches = getStudentLiveBatches();
-    const studentBatchIds = liveBatches.map((b) => b.id);
-    if (studentBatchIds.includes(material.batchId)) return true;
-    if (
-      material.batchName &&
-      (liveBatches.some((b) => (b.name || b.title) === material.batchName) ||
-        currentUser.batchNames?.includes(material.batchName) ||
-        currentUser.batchName === material.batchName)
-    ) {
-      return true;
+    const ctx = resolveStudentBatchContext(currentUser);
+    if (ctx.batchIds.includes(material.batchId)) return true;
+    if (material.batchName) {
+      const targetName = normalizeBatchLabel(material.batchName);
+      if (targetName && ctx.normalizedBatchNames.has(targetName)) {
+        return true;
+      }
     }
     return false;
   };
@@ -3679,15 +3874,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (!isStudentEnrolledInSubject(test.courseSlug, test.subject)) return false;
     if (!test.batchId || test.batchId === 'ALL') return true;
 
-    const liveBatches = getStudentLiveBatches();
-    if (liveBatches.some((b) => b.id === test.batchId)) return true;
-    if (
-      test.batchName &&
-      (liveBatches.some((b) => (b.name || b.title) === test.batchName) ||
-        currentUser.batchNames?.includes(test.batchName) ||
-        currentUser.batchName === test.batchName)
-    ) {
-      return true;
+    const ctx = resolveStudentBatchContext(currentUser);
+    if (ctx.batchIds.includes(test.batchId)) return true;
+    if (test.batchName) {
+      const targetName = normalizeBatchLabel(test.batchName);
+      if (targetName && ctx.normalizedBatchNames.has(targetName)) {
+        return true;
+      }
     }
     return false;
   };

@@ -419,8 +419,8 @@ function mapRowToStudentGroup(row: any): StudentGroup {
       name: raw.name || raw.title || row.title || 'Academic Batch',
       members: Array.isArray(raw.members) ? raw.members : Array.isArray(row.members) ? row.members : [],
       broadcasts: Array.isArray(raw.broadcasts) ? raw.broadcasts : Array.isArray(row.broadcasts) ? row.broadcasts : [],
-      createdAt: raw.createdAt || row.created_at || new Date().toISOString(),
-      updatedAt: row.updated_at || raw.updatedAt || row.created_at || new Date().toISOString(),
+      createdAt: raw.createdAt || row.created_at || '',
+      updatedAt: raw.updatedAt || row.updated_at || row.created_at || '',
     };
   }
   const title = row.title || 'Academic Batch';
@@ -470,8 +470,7 @@ export async function fetchStudentGroupsFromSupabase(): Promise<StudentGroup[] |
 
     const { data, error } = await supabase
       .from('student_groups')
-      .select('*')
-      .order('updated_at', { ascending: false });
+      .select('*');
 
     if (!error && Array.isArray(data)) {
       data.forEach((row: any) => upsertGroup(mapRowToStudentGroup(row)));
@@ -682,42 +681,60 @@ export async function clearAllStudyMaterialsFromSupabase(): Promise<boolean> {
  */
 export async function fetchStudyMaterialsFromSupabase(): Promise<StudyMaterial[] | null> {
   try {
+    const mergedMap = new Map<string, StudyMaterial>();
     const { data, error } = await supabase
       .from('study_materials')
-      .select('*')
-      .order('created_at', { ascending: false });
+      .select('*');
 
-    if (error || !data || data.length === 0) return null;
+    if (!error && Array.isArray(data)) {
+      data
+        .filter((row: any) => !isLegacySeededMaterialId(row.id))
+        .forEach((row: any) => {
+          const mapped: StudyMaterial =
+            row.raw_data && row.raw_data.title
+              ? {
+                  ...(row.raw_data as StudyMaterial),
+                  downloadUrl: row.raw_data.downloadUrl || row.download_url || undefined,
+                }
+              : {
+                  id: row.id,
+                  title: row.title,
+                  courseSlug: row.course_slug,
+                  courseName: row.course_name,
+                  courseType: row.course_type || 'New Course',
+                  board: row.board || '',
+                  subject: row.subject,
+                  semesterOrYear: row.semester_or_year || '',
+                  resourceType: row.resource_type,
+                  accessLevel: row.access_level || 'Public',
+                  fileSize: row.file_size || '',
+                  uploadDate: row.upload_date || '',
+                  downloadUrl: row.download_url || undefined,
+                  description: row.description || '',
+                  published: row.published !== undefined ? row.published : true,
+                };
+          if (mapped?.id) mergedMap.set(mapped.id, mapped);
+        });
+    }
 
-    const mapped = data
-      .filter((row: any) => !isLegacySeededMaterialId(row.id))
-      .map((row: any) => {
-        if (row.raw_data && row.raw_data.title) {
-          return {
-            ...(row.raw_data as StudyMaterial),
-            downloadUrl: row.raw_data.downloadUrl || row.download_url || undefined,
-          } as StudyMaterial;
-        }
-        return {
-          id: row.id,
-          title: row.title,
-          courseSlug: row.course_slug,
-          courseName: row.course_name,
-          courseType: row.course_type || 'New Course',
-          board: row.board || '',
-          subject: row.subject,
-          semesterOrYear: row.semester_or_year || '',
-          resourceType: row.resource_type,
-          accessLevel: row.access_level || 'Public',
-          fileSize: row.file_size || '',
-          uploadDate: row.upload_date || '',
-          downloadUrl: row.download_url || undefined,
-          description: row.description || '',
-          published: row.published !== undefined ? row.published : true,
-        } as StudyMaterial;
-      });
+    try {
+      const { data: fallbackRows } = await supabase
+        .from('app_storage')
+        .select('key, value')
+        .like('key', 'material:%');
+      if (Array.isArray(fallbackRows)) {
+        fallbackRows.forEach((entry: any) => {
+          const mat = entry?.value as StudyMaterial | undefined;
+          if (mat?.id && !isLegacySeededMaterialId(mat.id) && !mergedMap.has(mat.id)) {
+            mergedMap.set(mat.id, mat);
+          }
+        });
+      }
+    } catch {
+      // ignore fallback read errors
+    }
 
-    return mapped;
+    return mergedMap.size > 0 ? Array.from(mergedMap.values()) : null;
   } catch (err) {
     console.warn('[Supabase] Failed to fetch study materials:', err);
     return null;

@@ -438,6 +438,12 @@ export const StudyMaterialsPage: React.FC = () => {
     if (batchKey === 'ALL') return true;
     if (batchKey === 'COMMON') return !m.batchId || m.batchId === 'ALL';
     if (m.batchId === batchKey) return true;
+    const selectedGrp = studentGroups.find((g) => g.id === batchKey);
+    if (selectedGrp && m.batchName) {
+      const targetNorm = (selectedGrp.name || selectedGrp.title || '').trim().toLowerCase().replace(/\s+/g, ' ');
+      const matNorm = m.batchName.trim().toLowerCase().replace(/\s+/g, ' ');
+      if (targetNorm && matNorm === targetNorm) return true;
+    }
     // Also include common materials shared across all batches for the course/subject
     return !m.batchId || m.batchId === 'ALL';
   };
@@ -1588,8 +1594,16 @@ export const StudyMaterialsPage: React.FC = () => {
                               <AlertCircle className="w-4 h-4 text-indigo-700 shrink-0" />
                               <span>
                                 Assigned exclusively to <strong>{mat.batchName || 'another batch'}</strong>
-                                {mat.teacherName ? ` (Faculty: ${mat.teacherName})` : ''}. Your enrollment is in{' '}
-                                <strong>{liveStudentBatchNames.join(', ') || 'another batch'}</strong>.
+                                {mat.teacherName ? ` (Faculty: ${mat.teacherName})` : ''}.{' '}
+                                {liveStudentBatchNames.length > 0 ? (
+                                  <>
+                                    Your enrollment is in <strong>{liveStudentBatchNames.join(', ')}</strong>.
+                                  </>
+                                ) : (
+                                  <>
+                                    You are not currently assigned to <strong>{mat.batchName || 'this batch'}</strong>. Please ask administration to assign your batch or sign in with your registered mobile number.
+                                  </>
+                                )}
                               </span>
                             </div>
                           )}
