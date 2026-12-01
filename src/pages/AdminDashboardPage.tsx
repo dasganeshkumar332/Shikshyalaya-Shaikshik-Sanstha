@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect, useCallback } from 'react';
+import React, { useState, useMemo, useEffect, useCallback, useRef, useImperativeHandle } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
   Shield,
@@ -68,6 +68,7 @@ import {
   IDB_MARKER,
   createTransientBlobUrl,
   dataUrlToBlobUrl,
+  getStoredFile,
   getTransientBlob,
   isCloudPlayableUrl,
   isVideoMaterial,
@@ -90,6 +91,8 @@ import {
 } from '../lib/supabase';
 import {
   uploadMaterialFileToSupabaseStorage,
+  checkSupabaseStorageStatus,
+  SupabaseStorageStatus,
   StorageUploadResult,
 } from '../services/supabaseService';
 import {
@@ -244,6 +247,96 @@ export const AdminDashboardPage: React.FC = () => {
     sourceUrl: string;
   } | null>(null);
   const [unavailablePreviewMat, setUnavailablePreviewMat] = useState<StudyMaterial | null>(null);
+  const [storageBucketStatus, setStorageBucketStatus] = useState<SupabaseStorageStatus | null>(null);
+  const [isCheckingStorageBucket, setIsCheckingStorageBucket] = useState(false);
+  const [copiedMaterialStorageSql, setCopiedMaterialStorageSql] = useState(false);
+  const [rowSyncProgress, setRowSyncProgress] = useState<
+    Record<string, { percent: number; text: string; error?: string }>
+  >({});
+
+  const refreshMaterialsStorageStatus = useCallback(async () => {
+    setIsCheckingStorageBucket(true);
+    try {
+      const status = await checkSupabaseStorageStatus();
+      setStorageBucketStatus(status);
+    } finally {
+      setIsCheckingStorageBucket(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (activeTab === 'materials') {
+      void refreshMaterialsStorageStatus();
+    }
+  }, [activeTab, refreshMaterialsStorageStatus]);
+
+  const handleSyncMaterialRowToCloud = async (mat: StudyMaterial) => {
+    setRowSyncProgress((prev) => ({
+      ...prev,
+      [mat.id]: { percent: 5, text: 'Preparing file for Cloud Storage...' },
+    }));
+    let sourceBlob: Blob | string | undefined = mat.downloadUrl?.startsWith('blob:')
+      ? getTransientBlob(mat.downloadUrl)
+      : undefined;
+    if (!sourceBlob) {
+      const storedUrl = await getStoredFile(`material:${mat.id}`, isVideoMaterial(mat));
+      if (storedUrl) {
+        sourceBlob = storedUrl.startsWith('blob:')
+          ? getTransientBlob(storedUrl)
+          : storedUrl.startsWith('data:')
+          ? storedUrl
+          : undefined;
+      }
+    }
+    if (!sourceBlob) {
+      setRowSyncProgress((prev) => {
+        const next = { ...prev };
+        delete next[mat.id];
+        return next;
+      });
+      setEditingMaterial(mat);
+      setIsMaterialModalOpen(true);
+      return;
+    }
+
+    const fileName =
+      mat.fileName ||
+      mat.attachmentName ||
+      (isVideoMaterial(mat) ? `${mat.title || 'Lecture_Video'}.mp4` : `${mat.title || 'Resource'}.pdf`);
+    const res = await uploadMaterialFileToSupabaseStorage(
+      mat.id,
+      sourceBlob,
+      fileName,
+      typeof sourceBlob === 'string' ? undefined : sourceBlob.type,
+      (percent, text) => {
+        setRowSyncProgress((prev) => ({
+          ...prev,
+          [mat.id]: { percent, text },
+        }));
+      }
+    );
+    if (res.success && res.publicUrl) {
+      updateStudyMaterial(mat.id, { downloadUrl: res.publicUrl });
+      setRowSyncProgress((prev) => {
+        const next = { ...prev };
+        delete next[mat.id];
+        return next;
+      });
+      void refreshMaterialsStorageStatus();
+    } else {
+      setRowSyncProgress((prev) => ({
+        ...prev,
+        [mat.id]: {
+          percent: 0,
+          text: '',
+          error:
+            res.reason === 'bucket_missing' || res.reason === 'policy_denied'
+              ? 'Run Cloud Bucket SQL above in Supabase SQL Editor first, then retry.'
+              : res.error || 'Cloud upload failed.',
+        },
+      }));
+    }
+  };
 
   const closePreviewMaterial = () => {
     setPreviewMaterial(null);
@@ -4222,6 +4315,54 @@ export const AdminDashboardPage: React.FC = () => {
             </div>
           </div>
 
+          {storageBucketStatus && !storageBucketStatus.ready && (
+            <div className="p-4 rounded-2xl bg-amber-50 border border-amber-300 text-xs text-amber-950 space-y-2.5 shadow-xs">
+              <div className="flex items-start gap-2.5">
+                <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                <div className="space-y-1 flex-1">
+                  <p className="font-bold text-amber-950">
+                    One-Time Cloud Storage Setup Needed for Direct Video &amp; File Uploads
+                  </p>
+                  <p className="text-[11px] text-amber-900 leading-relaxed">
+                    {storageBucketStatus.message} Run the Cloud Bucket SQL once in your Supabase SQL Editor so large lecture videos (like 82 MB / 113 MB `.mp4` files) sync directly to Cloud Storage for all students across every device.
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 pl-6">
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard.writeText(SUPABASE_STORAGE_SQL);
+                    setCopiedMaterialStorageSql(true);
+                    setTimeout(() => setCopiedMaterialStorageSql(false), 2500);
+                  }}
+                  className="px-3 py-1.5 rounded-xl bg-amber-200/90 hover:bg-amber-300 text-amber-950 font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                  <span>{copiedMaterialStorageSql ? 'Copied Cloud Bucket SQL!' : 'Copy Cloud Bucket SQL'}</span>
+                </button>
+                <a
+                  href={`https://supabase.com/dashboard/project/${SUPABASE_PROJECT_ID}/sql/new`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="px-3 py-1.5 rounded-xl bg-white border border-amber-300 hover:bg-amber-100 text-amber-950 font-bold inline-flex items-center gap-1.5"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>Open Supabase SQL Editor</span>
+                </a>
+                <button
+                  type="button"
+                  disabled={isCheckingStorageBucket}
+                  onClick={() => refreshMaterialsStorageStatus()}
+                  className="px-3 py-1.5 rounded-xl bg-[#12315A] hover:bg-blue-900 disabled:opacity-60 text-white font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isCheckingStorageBucket ? 'animate-spin' : ''}`} />
+                  <span>{isCheckingStorageBucket ? 'Checking...' : 'Recheck Cloud Storage'}</span>
+                </button>
+              </div>
+            </div>
+          )}
+
           {studyMaterials.length === 0 ? (
             <div className="bg-white p-10 rounded-3xl border border-dashed border-slate-300 text-center space-y-4">
               <FileText className="w-10 h-10 text-slate-400 mx-auto" />
@@ -4357,18 +4498,38 @@ export const AdminDashboardPage: React.FC = () => {
                             </span>
                           </p>
                         ) : isLocalPlayable ? (
-                          <div className="flex flex-wrap items-center gap-2 text-[11px] text-amber-800 font-semibold">
-                            <span>This Browser Only ({displayFileName}) — Not synced for other student devices</span>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setEditingMaterial(m);
-                                setIsMaterialModalOpen(true);
-                              }}
-                              className="text-blue-700 font-bold hover:underline cursor-pointer"
-                            >
-                              Add Cloud Link / Re-upload →
-                            </button>
+                          <div className="space-y-1.5">
+                            <div className="flex flex-wrap items-center gap-2 text-[11px] text-amber-800 font-semibold">
+                              <span>This Browser Only ({displayFileName}) — Not synced for other student devices</span>
+                              <button
+                                type="button"
+                                disabled={Boolean(rowSyncProgress[m.id]?.text)}
+                                onClick={() => handleSyncMaterialRowToCloud(m)}
+                                className="px-2.5 py-1 rounded-lg bg-[#12315A] text-white font-bold hover:bg-blue-900 disabled:opacity-60 cursor-pointer inline-flex items-center gap-1"
+                              >
+                                <Cloud className="w-3 h-3" />
+                                <span>
+                                  {rowSyncProgress[m.id]?.text
+                                    ? `Syncing ${rowSyncProgress[m.id].percent}%...`
+                                    : 'Sync to Cloud Now ↑'}
+                                </span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingMaterial(m);
+                                  setIsMaterialModalOpen(true);
+                                }}
+                                className="text-blue-700 font-bold hover:underline cursor-pointer"
+                              >
+                                Edit / Paste Link →
+                              </button>
+                            </div>
+                            {rowSyncProgress[m.id]?.error && (
+                              <p className="text-[11px] text-rose-700 font-semibold">
+                                {rowSyncProgress[m.id].error}
+                              </p>
+                            )}
                           </div>
                         ) : (
                           <div className="flex flex-wrap items-center gap-2 text-[11px] text-rose-700 font-semibold">
@@ -8681,21 +8842,32 @@ interface UniversalFileUploaderProps {
   onManualUrlChange?: (url: string) => void;
 }
 
-const UniversalFileUploader: React.FC<UniversalFileUploaderProps> = ({
-  label,
-  acceptTypesLabel,
-  currentUrl,
-  currentFileName,
-  currentFileSize,
-  allowVideo = false,
-  forceVideo = false,
-  enableCloudUpload = false,
-  uploadScopeId,
-  onCloudStateChange,
-  onFileSelect,
-  onClear,
-  onManualUrlChange,
-}) => {
+export interface UniversalFileUploaderHandle {
+  syncToCloud: () => Promise<string | null>;
+}
+
+const UniversalFileUploader = React.forwardRef<
+  UniversalFileUploaderHandle,
+  UniversalFileUploaderProps
+>(
+  (
+    {
+      label,
+      acceptTypesLabel,
+      currentUrl,
+      currentFileName,
+      currentFileSize,
+      allowVideo = false,
+      forceVideo = false,
+      enableCloudUpload = false,
+      uploadScopeId,
+      onCloudStateChange,
+      onFileSelect,
+      onClear,
+      onManualUrlChange,
+    },
+    ref
+  ) => {
   const effectiveAcceptLabel =
     acceptTypesLabel ||
     (forceVideo
@@ -8735,8 +8907,9 @@ const UniversalFileUploader: React.FC<UniversalFileUploaderProps> = ({
       ? currentUrl
       : ''
   );
-  const fileInputRef = React.useRef<HTMLInputElement | null>(null);
-  const videoInputRef = React.useRef<HTMLInputElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const videoInputRef = useRef<HTMLInputElement | null>(null);
+  const uploadGenRef = useRef<number>(0);
 
   useEffect(() => {
     onCloudStateChange?.(cloudStatus.state);
@@ -8813,12 +8986,13 @@ const UniversalFileUploader: React.FC<UniversalFileUploaderProps> = ({
   }, [previewVideoObj]);
 
   const attemptCloudUpload = async (
-    blob: Blob,
+    blob: Blob | string,
     fileName: string,
     fileSize: string,
     fileType: 'pdf' | 'word' | 'image' | 'video' | 'other'
-  ) => {
-    if (!enableCloudUpload) return;
+  ): Promise<string | null> => {
+    if (!enableCloudUpload) return null;
+    const gen = ++uploadGenRef.current;
     setUploadProgress({ percent: 5, text: 'Connecting to Cloud Storage...' });
     setCloudStatus({ state: 'uploading' });
     const scope = uploadScopeId || `mat-${Date.now()}`;
@@ -8826,9 +9000,15 @@ const UniversalFileUploader: React.FC<UniversalFileUploaderProps> = ({
       scope,
       blob,
       fileName,
-      blob.type,
-      (percent, text) => setUploadProgress({ percent, text })
+      typeof blob === 'string' ? undefined : blob.type,
+      (percent, text) => {
+        if (uploadGenRef.current === gen) {
+          setUploadProgress({ percent, text });
+        }
+      }
     );
+    if (uploadGenRef.current !== gen) return null;
+
     if (res.success && res.publicUrl) {
       setCloudStatus({ state: 'synced', bucket: res.bucket });
       onFileSelect({
@@ -8837,7 +9017,7 @@ const UniversalFileUploader: React.FC<UniversalFileUploaderProps> = ({
         fileSize,
         fileType,
       });
-      return;
+      return res.publicUrl;
     }
 
     let friendlyMsg = `Saved in this browser only (${res.error || 'Cloud upload unavailable'}).`;
@@ -8851,7 +9031,47 @@ const UniversalFileUploader: React.FC<UniversalFileUploaderProps> = ({
       reason: res.reason,
       message: friendlyMsg,
     });
+    return null;
   };
+
+  useImperativeHandle(ref, () => ({
+    syncToCloud: async () => {
+      if (!currentUrl || isCloudPlayableUrl(currentUrl) || currentUrl === IDB_MARKER) {
+        return currentUrl || null;
+      }
+      const fType: 'pdf' | 'word' | 'image' | 'video' | 'other' = isVideo
+        ? 'video'
+        : isWord
+        ? 'word'
+        : isImage
+        ? 'image'
+        : isPdf
+        ? 'pdf'
+        : 'other';
+      const fallbackName =
+        currentFileName || (isVideo ? 'Lecture_Video.mp4' : 'Study_Resource.pdf');
+      const fallbackSize = currentFileSize || (isVideo ? 'Video Lecture' : 'Document');
+
+      if (lastSelectedBlobMeta) {
+        return attemptCloudUpload(
+          lastSelectedBlobMeta.blob,
+          lastSelectedBlobMeta.fileName,
+          lastSelectedBlobMeta.fileSize,
+          lastSelectedBlobMeta.fileType
+        );
+      }
+      if (currentUrl.startsWith('blob:')) {
+        const b = getTransientBlob(currentUrl);
+        if (b) {
+          return attemptCloudUpload(b, fallbackName, fallbackSize, fType);
+        }
+      }
+      if (currentUrl.startsWith('data:')) {
+        return attemptCloudUpload(currentUrl, fallbackName, fallbackSize, fType);
+      }
+      return null;
+    },
+  }));
 
   const handleProcessFile = (file: File, forcedType?: 'video' | 'document') => {
     setUploadError(null);
@@ -8942,9 +9162,11 @@ const UniversalFileUploader: React.FC<UniversalFileUploaderProps> = ({
   };
 
   const handleClearUpload = () => {
+    uploadGenRef.current += 1;
     setUploadError(null);
     setVideoPreviewError(false);
     setManualUrlInput('');
+    setLastSelectedBlobMeta(null);
     onClear();
   };
 
@@ -9189,35 +9411,47 @@ const UniversalFileUploader: React.FC<UniversalFileUploaderProps> = ({
                   />
                 </div>
               ) : null}
-
-              {cloudStatus.state === 'idle' && currentUrl?.startsWith('blob:') && (
-                <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-950 flex flex-wrap items-center justify-between gap-2">
-                  <span>
-                    <strong>Browser Storage Only:</strong> Not yet uploaded to Cloud Storage.
-                  </span>
-                  {enableCloudUpload && getTransientBlob(currentUrl) && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const b = getTransientBlob(currentUrl);
-                        if (b) {
-                          void attemptCloudUpload(
-                            b,
-                            currentFileName || 'Lecture_Video.mp4',
-                            currentFileSize || 'Video Lecture',
-                            'video'
-                          );
-                        }
-                      }}
-                      className="px-2.5 py-1 rounded-lg bg-[#12315A] text-white font-bold hover:bg-blue-900 cursor-pointer"
-                    >
-                      Sync to Cloud Now ↑
-                    </button>
-                  )}
-                </div>
-              )}
             </div>
           )}
+
+          {enableCloudUpload &&
+            cloudStatus.state === 'idle' &&
+            currentUrl &&
+            currentUrl !== IDB_MARKER &&
+            !isCloudPlayableUrl(currentUrl) && (
+              <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-950 flex flex-wrap items-center justify-between gap-2">
+                <span>
+                  <strong>Browser Storage Only:</strong> Not yet uploaded to Cloud Storage.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const fType: 'pdf' | 'word' | 'image' | 'video' | 'other' = isVideo
+                      ? 'video'
+                      : isWord
+                      ? 'word'
+                      : isImage
+                      ? 'image'
+                      : isPdf
+                      ? 'pdf'
+                      : 'other';
+                    const b = currentUrl.startsWith('blob:') ? getTransientBlob(currentUrl) : undefined;
+                    const src: Blob | string | undefined = b || (currentUrl.startsWith('data:') ? currentUrl : undefined);
+                    if (src) {
+                      void attemptCloudUpload(
+                        src,
+                        currentFileName || (isVideo ? 'Lecture_Video.mp4' : 'Study_Resource.pdf'),
+                        currentFileSize || (isVideo ? 'Video Lecture' : 'Document'),
+                        fType
+                      );
+                    }
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-[#12315A] text-white font-bold hover:bg-blue-900 cursor-pointer"
+                >
+                  Sync to Cloud Now ↑
+                </button>
+              </div>
+            )}
 
           {cloudStatus.state === 'uploading' && (
             <div className="p-3 rounded-xl bg-blue-50 border border-blue-200 text-[11px] text-blue-900 space-y-2 font-semibold">
@@ -9417,7 +9651,9 @@ const UniversalFileUploader: React.FC<UniversalFileUploaderProps> = ({
       )}
     </div>
   );
-};
+  }
+);
+UniversalFileUploader.displayName = 'UniversalFileUploader';
 
 // ==========================================
 // 1. MATERIAL EDIT / UPLOAD MODAL
@@ -9606,6 +9842,7 @@ const MaterialEditModal: React.FC<{
     'idle' | 'uploading' | 'synced' | 'local-only'
   >('idle');
   const [confirmLocalOnlySave, setConfirmLocalOnlySave] = useState(false);
+  const uploaderRef = useRef<UniversalFileUploaderHandle | null>(null);
   const isVideoMode = resourceType === 'Recorded Videos';
 
   // Resolve IndexedDB-stored file URL when editing an existing material whose URL is __idb__ or missing locally
@@ -9712,6 +9949,7 @@ const MaterialEditModal: React.FC<{
           }`}
         >
           <UniversalFileUploader
+            ref={uploaderRef}
             label={
               isVideoMode
                 ? 'Upload Video Lecture (View-Only — No Student Download)'
@@ -10080,7 +10318,7 @@ const MaterialEditModal: React.FC<{
           <button
             type="button"
             disabled={cloudUploadState === 'uploading'}
-            onClick={() => {
+            onClick={async () => {
               setFormError('');
               if (!title.trim()) {
                 setFormError('Please enter a Document Title.');
@@ -10094,13 +10332,22 @@ const MaterialEditModal: React.FC<{
                 setFormError('Please upload a Video, PDF, Word, or Image file (or enter a link) before saving.');
                 return;
               }
-              if (
-                !confirmLocalOnlySave &&
-                !isCloudPlayableUrl(fileDataUrl) &&
-                cloudUploadState === 'local-only'
-              ) {
-                setConfirmLocalOnlySave(true);
-                return;
+
+              let finalUrlToSave = fileDataUrl;
+              if (!isCloudPlayableUrl(finalUrlToSave) && !confirmLocalOnlySave) {
+                if (cloudUploadState === 'local-only') {
+                  setConfirmLocalOnlySave(true);
+                  return;
+                }
+                if (cloudUploadState === 'idle' && uploaderRef.current) {
+                  const syncedUrl = await uploaderRef.current.syncToCloud();
+                  if (syncedUrl && isCloudPlayableUrl(syncedUrl)) {
+                    finalUrlToSave = syncedUrl;
+                  } else {
+                    setConfirmLocalOnlySave(true);
+                    return;
+                  }
+                }
               }
 
               const chosenBatch =
@@ -10119,7 +10366,7 @@ const MaterialEditModal: React.FC<{
               const isVideoUpload =
                 resourceType === 'Recorded Videos' ||
                 isVideoFileName(uploadedFileName) ||
-                isExternalVideoUrl(fileDataUrl);
+                isExternalVideoUrl(finalUrlToSave);
               const fallbackFileName = isVideoUpload
                 ? `${title.trim().replace(/\s+/g, '_') || 'Lecture_Video'}.mp4`
                 : 'Resource_Document.pdf';
@@ -10142,7 +10389,7 @@ const MaterialEditModal: React.FC<{
                 batchName: chosenBatch ? chosenBatch.name || chosenBatch.title : undefined,
                 teacherId: chosenTeacherObj?.id || undefined,
                 teacherName: resolvedTeacherName,
-                downloadUrl: fileDataUrl,
+                downloadUrl: finalUrlToSave,
                 fileName: normalizedFileName || material?.fileName || fallbackFileName,
                 attachmentName: normalizedFileName || material?.attachmentName || fallbackFileName,
                 fileSize: uploadedFileSize || material?.fileSize || (isVideoUpload ? 'Video Lecture' : '2.4 MB'),

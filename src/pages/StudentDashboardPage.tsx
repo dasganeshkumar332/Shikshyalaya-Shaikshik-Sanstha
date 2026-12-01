@@ -48,6 +48,7 @@ export const StudentDashboardPage: React.FC = () => {
     isStudentAllowedMockTest,
     getStudentLiveBatches,
     resolveMaterialUrl,
+    resolveMaterialUrlDetailed,
     refreshStudyMaterialsFromCloud,
   } = useApp();
 
@@ -58,6 +59,11 @@ export const StudentDashboardPage: React.FC = () => {
   const [resourceTypeFilter, setResourceTypeFilter] = useState('ALL');
   const [activeResourceModal, setActiveResourceModal] = useState<StudyMaterial | null>(null);
   const [loadingResourceId, setLoadingResourceId] = useState<string | null>(null);
+  const [loadingResourcePct, setLoadingResourcePct] = useState<number | null>(null);
+  const [resourceDiagnostic, setResourceDiagnostic] = useState<{
+    reason?: 'no_cloud_source' | 'chunk_fetch_failed';
+    detail?: string;
+  } | null>(null);
   const [isRetryingResourceSync, setIsRetryingResourceSync] = useState(false);
   const [previewResource, setPreviewResource] = useState<{
     mat: StudyMaterial;
@@ -338,24 +344,20 @@ export const StudentDashboardPage: React.FC = () => {
 
   const handlePreviewResource = async (mat: StudyMaterial) => {
     setLoadingResourceId(mat.id);
+    setLoadingResourcePct(null);
     try {
-      let resolvedUrl = await resolveMaterialUrl(mat);
-      if (!resolvedUrl) {
-        const refreshed = await refreshStudyMaterialsFromCloud();
-        const latest = refreshed.find((m) => m.id === mat.id) || mat;
-        resolvedUrl = await resolveMaterialUrl(latest);
-        if (!resolvedUrl) {
-          setActiveResourceModal(latest);
-          return;
-        }
+      const res = await resolveMaterialUrlDetailed(mat, (pct) => setLoadingResourcePct(pct));
+      if (res.url) {
         setActiveResourceModal(null);
-        setPreviewResource({ mat: latest, sourceUrl: resolvedUrl });
+        setResourceDiagnostic(null);
+        setPreviewResource({ mat: res.updatedMaterial || mat, sourceUrl: res.url });
         return;
       }
-      setActiveResourceModal(null);
-      setPreviewResource({ mat, sourceUrl: resolvedUrl });
+      setResourceDiagnostic({ reason: res.errorReason, detail: res.errorDetail });
+      setActiveResourceModal(res.updatedMaterial || mat);
     } finally {
       setLoadingResourceId(null);
+      setLoadingResourcePct(null);
     }
   };
 
@@ -723,7 +725,11 @@ export const StudentDashboardPage: React.FC = () => {
                                   {loadingResourceId === mat.id ? (
                                     <>
                                       <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                                      <span>Loading Stream...</span>
+                                      <span>
+                                        {loadingResourcePct !== null
+                                          ? `Loading ${loadingResourcePct}%...`
+                                          : 'Loading Stream...'}
+                                      </span>
                                     </>
                                   ) : (
                                     <>
@@ -1157,8 +1163,19 @@ export const StudentDashboardPage: React.FC = () => {
             <div className="flex items-center gap-2.5 flex-wrap">
               {isVideoMaterial(activeResourceModal) ? (
                 <>
-                  <div className="w-full p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
-                    This lecture video does not have a synced cloud video stream in this browser yet. Please ask the administrator to upload it to Cloud Storage or attach a YouTube / Google Drive link, then click Retry Sync.
+                  <div className="w-full p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 space-y-1">
+                    {resourceDiagnostic?.reason === 'chunk_fetch_failed' ? (
+                      <>
+                        <p className="font-bold">Cloud video stream download failed.</p>
+                        <p>
+                          Error: <strong>{resourceDiagnostic.detail || 'Network error'}</strong>. Click Retry Cloud Sync or check your internet connection.
+                        </p>
+                      </>
+                    ) : (
+                      <p>
+                        This lecture video ({activeResourceModal.uploadDate || 'uploaded locally'}) does not have a synced cloud video stream in Supabase yet. Please ask Admin to edit it in Admin Dashboard and click <strong>Sync to Cloud Now</strong> (or re-upload / attach a YouTube or Google Drive link), then click Retry Cloud Sync.
+                      </p>
+                    )}
                   </div>
                   <button
                     type="button"
@@ -1166,7 +1183,10 @@ export const StudentDashboardPage: React.FC = () => {
                     onClick={async () => {
                       setIsRetryingResourceSync(true);
                       try {
-                        await handlePreviewResource(activeResourceModal);
+                        const refreshed = await refreshStudyMaterialsFromCloud();
+                        const latest =
+                          refreshed.find((m) => m.id === activeResourceModal.id) || activeResourceModal;
+                        await handlePreviewResource(latest);
                       } finally {
                         setIsRetryingResourceSync(false);
                       }

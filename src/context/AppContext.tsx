@@ -74,7 +74,7 @@ import {
   clearAllNoticesFromSupabase,
   saveStudyMaterialToSupabase,
   uploadMaterialFileToSupabaseStorage,
-  resolveChunkedMaterialToBlob,
+  resolveChunkedMaterialDetailed,
   deleteStudyMaterialFromSupabase,
   clearAllStudyMaterialsFromSupabase,
   fetchStudyMaterialsFromSupabase,
@@ -82,6 +82,13 @@ import {
   saveAdminAccountsToSupabase,
   fetchAdminAccountsFromSupabase,
 } from '../services/supabaseService';
+
+export interface MaterialResolutionResult {
+  url?: string;
+  errorReason?: 'no_cloud_source' | 'chunk_fetch_failed';
+  errorDetail?: string;
+  updatedMaterial?: StudyMaterial;
+}
 
 interface AppContextType {
   settings: SiteSettings;
@@ -114,6 +121,10 @@ interface AppContextType {
   deleteStudyMaterial: (id: string) => void;
   clearAllStudyMaterials: () => void;
   resolveMaterialUrl: (mat: StudyMaterial) => Promise<string | undefined>;
+  resolveMaterialUrlDetailed: (
+    mat: StudyMaterial,
+    onProgress?: (percent: number) => void
+  ) => Promise<MaterialResolutionResult>;
   refreshStudyMaterialsFromCloud: () => Promise<StudyMaterial[]>;
 
   gallery: GalleryItem[];
@@ -823,7 +834,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
+  const studyMaterialsRef = React.useRef<StudyMaterial[]>(studyMaterials);
   useEffect(() => {
+    studyMaterialsRef.current = studyMaterials;
     persistMaterialsSafely(studyMaterials);
   }, [studyMaterials]);
 
@@ -1508,14 +1521,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const refreshStudyMaterialsFromCloud = async (): Promise<StudyMaterial[]> => {
     const remoteMats = await fetchStudyMaterialsFromSupabase();
     if (!remoteMats || remoteMats.length === 0) {
-      return studyMaterials;
+      return studyMaterialsRef.current;
     }
-    let mergedResult: StudyMaterial[] = [];
-    setStudyMaterials((localMats) => {
-      mergedResult = mergeStudyMaterialLists(localMats, remoteMats);
-      return mergedResult;
-    });
-    return mergedResult.length > 0 ? mergedResult : remoteMats;
+    const merged = mergeStudyMaterialLists(studyMaterialsRef.current, remoteMats);
+    studyMaterialsRef.current = merged;
+    setStudyMaterials(merged);
+    persistMaterialsSafely(merged);
+    return merged;
   };
 
   const syncMaterialBlobToCloudInBackground = (mat: StudyMaterial) => {
@@ -1620,22 +1632,33 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     } catch {}
   };
 
-  const pendingChunkResolves = React.useRef<Map<string, Promise<string | undefined>>>(new Map());
+  const pendingChunkResolves = React.useRef<
+    Map<string, Promise<{ url?: string; errorDetail?: string }>>
+  >(new Map());
 
-  const resolveChunkedUrl = async (mat: StudyMaterial, manifestUrl: string): Promise<string | undefined> => {
+  const resolveChunkedUrl = async (
+    mat: StudyMaterial,
+    manifestUrl: string,
+    onProgress?: (percent: number) => void
+  ): Promise<{ url?: string; errorDetail?: string }> => {
     const cachedStored = await getStoredFile(`material:${mat.id}`, isVideoMaterial(mat));
-    if (cachedStored) return cachedStored;
+    if (cachedStored) return { url: cachedStored };
 
     const existingPromise = pendingChunkResolves.current.get(mat.id);
     if (existingPromise) return existingPromise;
 
     const promise = (async () => {
       try {
-        const assembledBlob = await resolveChunkedMaterialToBlob(manifestUrl);
-        if (!assembledBlob) return undefined;
+        const { blob: assembledBlob, error } = await resolveChunkedMaterialDetailed(
+          manifestUrl,
+          onProgress
+        );
+        if (!assembledBlob) {
+          return { url: undefined, errorDetail: error || 'Failed to download video stream parts.' };
+        }
         const blobUrl = createTransientBlobUrl(assembledBlob, isVideoMaterial(mat));
         putStoredFile(`material:${mat.id}`, assembledBlob, blobUrl).catch(console.warn);
-        return blobUrl;
+        return { url: blobUrl };
       } finally {
         pendingChunkResolves.current.delete(mat.id);
       }
@@ -1645,42 +1668,74 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return promise;
   };
 
-  const resolveMaterialUrl = async (mat: StudyMaterial): Promise<string | undefined> => {
+  const resolveMaterialUrlDetailed = async (
+    mat: StudyMaterial,
+    onProgress?: (percent: number) => void
+  ): Promise<MaterialResolutionResult> => {
     if (mat.downloadUrl && mat.downloadUrl !== IDB_MARKER) {
       if (
         mat.downloadUrl.startsWith(CHUNKED_PREFIX) ||
         mat.downloadUrl.startsWith(DBCHUNKS_PREFIX)
       ) {
-        return resolveChunkedUrl(mat, mat.downloadUrl);
+        const res = await resolveChunkedUrl(mat, mat.downloadUrl, onProgress);
+        if (res.url) {
+          return { url: res.url, updatedMaterial: mat };
+        }
+        return {
+          errorReason: 'chunk_fetch_failed',
+          errorDetail: res.errorDetail,
+          updatedMaterial: mat,
+        };
       }
       if (mat.downloadUrl.startsWith('blob:')) {
         if (getTransientBlob(mat.downloadUrl)) {
-          return mat.downloadUrl;
+          return { url: mat.downloadUrl, updatedMaterial: mat };
         }
         // Fallback to IndexedDB if a stale blob: URL lingered from a prior session
       } else {
-        return mat.downloadUrl;
+        return { url: mat.downloadUrl, updatedMaterial: mat };
       }
     }
-    const stored = await getStoredFile(`material:${mat.id}`, isVideoMaterial(mat));
-    if (stored) return stored;
 
-    // Fallback: re-check Supabase in case an admin uploaded a cloud URL from another browser/device
+    const stored = await getStoredFile(`material:${mat.id}`, isVideoMaterial(mat));
+    if (stored) {
+      return { url: stored, updatedMaterial: mat };
+    }
+
+    // Re-check Supabase in case an admin uploaded a cloud URL from another browser/device
     const remoteMats = await fetchStudyMaterialsFromSupabase();
     if (remoteMats && remoteMats.length > 0) {
-      const match = remoteMats.find((r) => r.id === mat.id);
+      const merged = mergeStudyMaterialLists(studyMaterialsRef.current, remoteMats);
+      studyMaterialsRef.current = merged;
+      setStudyMaterials(merged);
+      const match = merged.find((r) => r.id === mat.id) || remoteMats.find((r) => r.id === mat.id);
       if (match?.downloadUrl && isCloudPlayableUrl(match.downloadUrl)) {
-        setStudyMaterials((localMats) => mergeStudyMaterialLists(localMats, remoteMats));
         if (
           match.downloadUrl.startsWith(CHUNKED_PREFIX) ||
           match.downloadUrl.startsWith(DBCHUNKS_PREFIX)
         ) {
-          return resolveChunkedUrl(match, match.downloadUrl);
+          const res = await resolveChunkedUrl(match, match.downloadUrl, onProgress);
+          if (res.url) {
+            return { url: res.url, updatedMaterial: match };
+          }
+          return {
+            errorReason: 'chunk_fetch_failed',
+            errorDetail: res.errorDetail,
+            updatedMaterial: match,
+          };
         }
-        return match.downloadUrl;
+        return { url: match.downloadUrl, updatedMaterial: match };
+      }
+      if (match) {
+        return { errorReason: 'no_cloud_source', updatedMaterial: match };
       }
     }
-    return undefined;
+    return { errorReason: 'no_cloud_source', updatedMaterial: mat };
+  };
+
+  const resolveMaterialUrl = async (mat: StudyMaterial): Promise<string | undefined> => {
+    const res = await resolveMaterialUrlDetailed(mat);
+    return res.url;
   };
 
   const addGalleryItem = (itemData: Omit<GalleryItem, 'id'>) => {
@@ -4676,6 +4731,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         deleteStudyMaterial,
         clearAllStudyMaterials,
         resolveMaterialUrl,
+        resolveMaterialUrlDetailed,
         refreshStudyMaterialsFromCloud,
         gallery,
         addGalleryItem,

@@ -49,6 +49,7 @@ export const StudyMaterialsPage: React.FC = () => {
     getStudentLiveBatchIds,
     subjectsMatch,
     resolveMaterialUrl,
+    resolveMaterialUrlDetailed,
     refreshStudyMaterialsFromCloud,
   } = useApp();
 
@@ -118,8 +119,13 @@ export const StudyMaterialsPage: React.FC = () => {
   const [dateSortOrder, setDateSortOrder] = useState<DateSortOrder>('desc');
   const [activeVideoModal, setActiveVideoModal] = useState<StudyMaterial | null>(null);
   const [loadingMaterialId, setLoadingMaterialId] = useState<string | null>(null);
+  const [loadingProgressPct, setLoadingProgressPct] = useState<number | null>(null);
   const [isRetryingVideoSync, setIsRetryingVideoSync] = useState(false);
   const [videoRetryNotice, setVideoRetryNotice] = useState<string | null>(null);
+  const [videoLoadDiagnostic, setVideoLoadDiagnostic] = useState<{
+    reason?: 'no_cloud_source' | 'chunk_fetch_failed';
+    detail?: string;
+  } | null>(null);
   const [restrictedMaterial, setRestrictedMaterial] = useState<StudyMaterial | null>(null);
   const [downloadSuccessModal, setDownloadSuccessModal] = useState<StudyMaterial | null>(null);
   const [previewResource, setPreviewResource] = useState<{
@@ -640,29 +646,23 @@ export const StudyMaterialsPage: React.FC = () => {
     }
 
     setLoadingMaterialId(material.id);
+    setLoadingProgressPct(null);
     try {
-      let resolvedUrl = await resolveMaterialUrl(material);
-      if (!resolvedUrl) {
-        const refreshed = await refreshStudyMaterialsFromCloud();
-        const latest = refreshed.find((m) => m.id === material.id);
-        if (latest) {
-          resolvedUrl = await resolveMaterialUrl(latest);
-          if (resolvedUrl) {
-            setPreviewResource({ mat: latest, sourceUrl: resolvedUrl });
-            return;
-          }
-        }
-        if (isVideoMaterial(material)) {
-          setVideoRetryNotice(null);
-          setActiveVideoModal(latest || material);
-        } else {
-          setDownloadSuccessModal(latest || material);
-        }
+      const res = await resolveMaterialUrlDetailed(material, (pct) => setLoadingProgressPct(pct));
+      if (res.url) {
+        setPreviewResource({ mat: res.updatedMaterial || material, sourceUrl: res.url });
         return;
       }
-      setPreviewResource({ mat: material, sourceUrl: resolvedUrl });
+      if (isVideoMaterial(material)) {
+        setVideoRetryNotice(null);
+        setVideoLoadDiagnostic({ reason: res.errorReason, detail: res.errorDetail });
+        setActiveVideoModal(res.updatedMaterial || material);
+      } else {
+        setDownloadSuccessModal(res.updatedMaterial || material);
+      }
     } finally {
       setLoadingMaterialId(null);
+      setLoadingProgressPct(null);
     }
   };
 
@@ -678,25 +678,19 @@ export const StudyMaterialsPage: React.FC = () => {
       return;
     }
     setLoadingMaterialId(material.id);
+    setLoadingProgressPct(null);
     try {
-      let resolvedUrl = await resolveMaterialUrl(material);
-      if (!resolvedUrl) {
-        const refreshed = await refreshStudyMaterialsFromCloud();
-        const latest = refreshed.find((m) => m.id === material.id);
-        if (latest) {
-          resolvedUrl = await resolveMaterialUrl(latest);
-          if (resolvedUrl) {
-            setPreviewResource({ mat: latest, sourceUrl: resolvedUrl });
-            return;
-          }
-        }
-        setVideoRetryNotice(null);
-        setActiveVideoModal(latest || material);
+      const res = await resolveMaterialUrlDetailed(material, (pct) => setLoadingProgressPct(pct));
+      if (res.url) {
+        setPreviewResource({ mat: res.updatedMaterial || material, sourceUrl: res.url });
         return;
       }
-      setPreviewResource({ mat: material, sourceUrl: resolvedUrl });
+      setVideoRetryNotice(null);
+      setVideoLoadDiagnostic({ reason: res.errorReason, detail: res.errorDetail });
+      setActiveVideoModal(res.updatedMaterial || material);
     } finally {
       setLoadingMaterialId(null);
+      setLoadingProgressPct(null);
     }
   };
 
@@ -1670,7 +1664,11 @@ export const StudyMaterialsPage: React.FC = () => {
                               {loadingMaterialId === mat.id ? (
                                 <>
                                   <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                                  <span>Loading Stream...</span>
+                                  <span>
+                                    {loadingProgressPct !== null
+                                      ? `Loading ${loadingProgressPct}%...`
+                                      : 'Loading Stream...'}
+                                  </span>
                                 </>
                               ) : (
                                 <>
@@ -1764,13 +1762,23 @@ export const StudyMaterialsPage: React.FC = () => {
                 </p>
               </div>
             </div>
-            <div className="p-4 rounded-2xl bg-slate-800/80 border border-slate-700 text-xs text-slate-300 space-y-2">
+            <div className="p-4 rounded-2xl bg-slate-800/80 border border-slate-700 text-xs text-slate-300 space-y-2.5">
               <p className="font-semibold text-amber-300">
-                Video stream is not available in this browser yet.
+                {videoLoadDiagnostic?.reason === 'chunk_fetch_failed'
+                  ? 'Cloud video stream download failed.'
+                  : 'Video has not been synced to Cloud Storage yet.'}
               </p>
-              <p className="text-slate-400 leading-relaxed">
-                This lecture video does not have a synced cloud video file or streaming link (YouTube / Google Drive / Cloud Storage) attached yet, or it was saved only inside the uploader&apos;s browser. Please ask the administrator to sync the video or attach a cloud link, then click <strong>Retry Sync</strong>.
-              </p>
+              {videoLoadDiagnostic?.reason === 'chunk_fetch_failed' ? (
+                <p className="text-slate-400 leading-relaxed">
+                  A multi-part cloud video is linked to this lecture, but fetching the stream parts returned:{' '}
+                  <strong className="text-slate-200">{videoLoadDiagnostic.detail || 'Network error'}</strong>.
+                  Check your internet connection and click <strong>Retry Sync</strong>, or ask Admin to ensure the Cloud Storage bucket is set to Public.
+                </p>
+              ) : (
+                <p className="text-slate-400 leading-relaxed">
+                  This lecture record ({activeVideoModal.uploadDate || 'uploaded locally'}) exists in the catalog, but its video file was saved only inside the original uploader&apos;s browser — no cloud video file or streaming link (YouTube / Google Drive / Cloud Storage) is stored on Supabase yet. Please ask Admin to edit this lecture in <strong>Admin Dashboard → Study Materials</strong> and click <strong>Sync to Cloud Now</strong> (or re-upload / paste a video link), then click <strong>Retry Sync</strong>.
+                </p>
+              )}
               {videoRetryNotice && (
                 <p className="text-[11px] text-rose-300 font-semibold pt-1">{videoRetryNotice}</p>
               )}
@@ -1785,13 +1793,18 @@ export const StudyMaterialsPage: React.FC = () => {
                   try {
                     const refreshed = await refreshStudyMaterialsFromCloud();
                     const latest = refreshed.find((m) => m.id === activeVideoModal.id) || activeVideoModal;
-                    const resolved = await resolveMaterialUrl(latest);
-                    if (resolved) {
+                    const res = await resolveMaterialUrlDetailed(latest);
+                    if (res.url) {
                       setActiveVideoModal(null);
-                      setPreviewResource({ mat: latest, sourceUrl: resolved });
+                      setVideoLoadDiagnostic(null);
+                      setPreviewResource({ mat: res.updatedMaterial || latest, sourceUrl: res.url });
                     } else {
+                      setVideoLoadDiagnostic({ reason: res.errorReason, detail: res.errorDetail });
+                      setActiveVideoModal(res.updatedMaterial || latest);
                       setVideoRetryNotice(
-                        'Still no cloud video stream found yet. Ask Admin to upload to Cloud Storage or attach a video link.'
+                        res.errorReason === 'chunk_fetch_failed'
+                          ? `Stream fetch failed (${res.errorDetail || 'Network error'}). Check connection or Storage permissions.`
+                          : 'Cloud database still shows no video URL attached to this entry. Admin must re-upload or Sync to Cloud from Admin Panel.'
                       );
                     }
                   } finally {
