@@ -37,6 +37,8 @@ import {
   deleteStoredFile,
   getTransientBlob,
   isVideoMaterial,
+  isCloudPlayableUrl,
+  isUsableMaterialUrl,
   IDB_MARKER,
 } from '../utils/fileStorage';
 import { normalizeMobileNumber, mobileMatches } from '../utils/phone';
@@ -68,6 +70,7 @@ import {
   deleteNoticeFromSupabase,
   clearAllNoticesFromSupabase,
   saveStudyMaterialToSupabase,
+  uploadMaterialFileToSupabaseStorage,
   deleteStudyMaterialFromSupabase,
   clearAllStudyMaterialsFromSupabase,
   fetchStudyMaterialsFromSupabase,
@@ -107,6 +110,7 @@ interface AppContextType {
   deleteStudyMaterial: (id: string) => void;
   clearAllStudyMaterials: () => void;
   resolveMaterialUrl: (mat: StudyMaterial) => Promise<string | undefined>;
+  refreshStudyMaterialsFromCloud: () => Promise<StudyMaterial[]>;
 
   gallery: GalleryItem[];
   addGalleryItem: (item: Omit<GalleryItem, 'id'>) => void;
@@ -1159,24 +1163,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     // Check if remote admin-uploaded study materials exist to merge (excluding deleted tombstones)
     fetchStudyMaterialsFromSupabase().then((remoteMats) => {
       if (remoteMats && remoteMats.length > 0) {
-        const deletedSet = getDeletedIdsSet('studyMaterials');
-        setStudyMaterials((localMats) => {
-          const map = new Map<string, StudyMaterial>();
-          localMats
-            .filter((m) => !isLegacySeededMaterialId(m.id) && !deletedSet.has(m.id))
-            .forEach((m) => map.set(m.id, m));
-          remoteMats
-            .filter((m) => !isLegacySeededMaterialId(m.id) && !deletedSet.has(m.id))
-            .forEach((remote) => {
-              const existing = map.get(remote.id);
-              const mergedUrl =
-                existing?.downloadUrl && existing.downloadUrl !== IDB_MARKER
-                  ? existing.downloadUrl
-                  : remote.downloadUrl || existing?.downloadUrl;
-              map.set(remote.id, { ...remote, ...existing, downloadUrl: mergedUrl });
-            });
-          return Array.from(map.values());
-        });
+        setStudyMaterials((localMats) => mergeStudyMaterialLists(localMats, remoteMats));
       }
     });
 
@@ -1299,24 +1286,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       fetchStudyMaterialsFromSupabase().then((remoteMats) => {
         if (remoteMats && remoteMats.length > 0) {
-          const deletedSet = getDeletedIdsSet('studyMaterials');
-          setStudyMaterials((localMats) => {
-            const map = new Map<string, StudyMaterial>();
-            localMats
-              .filter((m) => !isLegacySeededMaterialId(m.id) && !deletedSet.has(m.id))
-              .forEach((m) => map.set(m.id, m));
-            remoteMats
-              .filter((m) => !isLegacySeededMaterialId(m.id) && !deletedSet.has(m.id))
-              .forEach((remote) => {
-                const existing = map.get(remote.id);
-                const mergedUrl =
-                  existing?.downloadUrl && existing.downloadUrl !== IDB_MARKER
-                    ? existing.downloadUrl
-                    : remote.downloadUrl || existing?.downloadUrl;
-                map.set(remote.id, { ...remote, ...existing, downloadUrl: mergedUrl });
-              });
-            return Array.from(map.values());
-          });
+          setStudyMaterials((localMats) => mergeStudyMaterialLists(localMats, remoteMats));
         }
       });
     };
@@ -1491,36 +1461,136 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     } catch {}
   };
 
+  const mergeStudyMaterialLists = (
+    localMats: StudyMaterial[],
+    remoteMats: StudyMaterial[]
+  ): StudyMaterial[] => {
+    const deletedSet = getDeletedIdsSet('studyMaterials');
+    const map = new Map<string, StudyMaterial>();
+    localMats
+      .filter((m) => m && !isLegacySeededMaterialId(m.id) && !deletedSet.has(m.id))
+      .forEach((m) => map.set(m.id, m));
+    remoteMats
+      .filter((m) => m && !isLegacySeededMaterialId(m.id) && !deletedSet.has(m.id))
+      .forEach((remote) => {
+        const existing = map.get(remote.id);
+        if (!existing) {
+          map.set(remote.id, remote);
+          return;
+        }
+        const remoteIsCloud = isCloudPlayableUrl(remote.downloadUrl);
+        const existingIsCloud = isCloudPlayableUrl(existing.downloadUrl);
+        const existingIsUsable = isUsableMaterialUrl(existing.downloadUrl);
+
+        let mergedUrl = remote.downloadUrl || existing.downloadUrl;
+        if (remoteIsCloud && !existingIsCloud) {
+          // Always prefer valid remote cloud URL over local blob:/IDB_MARKER/undefined
+          mergedUrl = remote.downloadUrl;
+        } else if (existingIsUsable) {
+          mergedUrl = existing.downloadUrl;
+        } else if (remote.downloadUrl) {
+          mergedUrl = remote.downloadUrl;
+        }
+
+        map.set(remote.id, {
+          ...existing,
+          ...remote,
+          downloadUrl: mergedUrl,
+        });
+      });
+    return Array.from(map.values());
+  };
+
+  const refreshStudyMaterialsFromCloud = async (): Promise<StudyMaterial[]> => {
+    const remoteMats = await fetchStudyMaterialsFromSupabase();
+    if (!remoteMats || remoteMats.length === 0) {
+      return studyMaterials;
+    }
+    let mergedResult: StudyMaterial[] = [];
+    setStudyMaterials((localMats) => {
+      mergedResult = mergeStudyMaterialLists(localMats, remoteMats);
+      return mergedResult;
+    });
+    return mergedResult.length > 0 ? mergedResult : remoteMats;
+  };
+
+  const syncMaterialBlobToCloudInBackground = (mat: StudyMaterial) => {
+    const url = mat.downloadUrl;
+    if (!url || isCloudPlayableUrl(url) || url === IDB_MARKER) return;
+    if (url.startsWith('blob:')) {
+      const transientBlob = getTransientBlob(url);
+      if (!transientBlob) return;
+      const targetName = mat.fileName || mat.attachmentName || `${mat.title || 'material'}.mp4`;
+      uploadMaterialFileToSupabaseStorage(mat.id, transientBlob, targetName, transientBlob.type)
+        .then((res) => {
+          if (res.success && res.publicUrl) {
+            const updatedMat: StudyMaterial = { ...mat, downloadUrl: res.publicUrl };
+            setStudyMaterials((prev) =>
+              prev.map((m) => (m.id === mat.id ? { ...m, downloadUrl: res.publicUrl } : m))
+            );
+            saveStudyMaterialToSupabase(updatedMat).catch(console.warn);
+          }
+        })
+        .catch(console.warn);
+    }
+  };
+
   const addStudyMaterial = (matData: Omit<StudyMaterial, 'id'>) => {
     const newMat: StudyMaterial = {
       ...matData,
       published: matData.published !== undefined ? matData.published : true,
       id: `mat-${Date.now()}`,
     };
+
+    if (newMat.downloadUrl?.startsWith('blob:')) {
+      const transientBlob = getTransientBlob(newMat.downloadUrl);
+      if (transientBlob) {
+        putStoredFile(`material:${newMat.id}`, transientBlob, newMat.downloadUrl).catch(console.warn);
+      }
+    } else if (newMat.downloadUrl?.startsWith('data:')) {
+      putStoredFile(`material:${newMat.id}`, newMat.downloadUrl).catch(console.warn);
+    }
+
     setStudyMaterials((prev) => {
       const next = [newMat, ...prev];
       persistMaterialsSafely(next);
       return next;
     });
     saveStudyMaterialToSupabase(newMat).catch(console.warn);
+    syncMaterialBlobToCloudInBackground(newMat);
   };
 
   const updateStudyMaterial = (id: string, updates: Partial<StudyMaterial>) => {
+    let resolvedUpdatedItem: StudyMaterial | undefined;
     setStudyMaterials((prev) => {
       const next = prev.map((m) => (m.id === id ? { ...m, ...updates } : m));
-      persistMaterialsSafely(next);
-      const updatedItem = next.find((m) => m.id === id);
-      if (updatedItem) {
-        if (updatedItem.downloadUrl === IDB_MARKER) {
-          getStoredFile(`material:${updatedItem.id}`, isVideoMaterial(updatedItem))
-            .then((url) => saveStudyMaterialToSupabase({ ...updatedItem, downloadUrl: url || undefined }))
-            .catch(console.warn);
-        } else {
-          saveStudyMaterialToSupabase(updatedItem).catch(console.warn);
+      resolvedUpdatedItem = next.find((m) => m.id === id);
+      if (resolvedUpdatedItem?.downloadUrl?.startsWith('blob:')) {
+        const transientBlob = getTransientBlob(resolvedUpdatedItem.downloadUrl);
+        if (transientBlob) {
+          putStoredFile(`material:${id}`, transientBlob, resolvedUpdatedItem.downloadUrl).catch(
+            console.warn
+          );
         }
+      } else if (resolvedUpdatedItem?.downloadUrl?.startsWith('data:')) {
+        putStoredFile(`material:${id}`, resolvedUpdatedItem.downloadUrl).catch(console.warn);
       }
+      persistMaterialsSafely(next);
       return next;
     });
+
+    if (resolvedUpdatedItem) {
+      if (resolvedUpdatedItem.downloadUrl === IDB_MARKER) {
+        getStoredFile(`material:${resolvedUpdatedItem.id}`, isVideoMaterial(resolvedUpdatedItem))
+          .then((url) =>
+            saveStudyMaterialToSupabase({ ...resolvedUpdatedItem!, downloadUrl: url || undefined })
+          )
+          .catch(console.warn);
+      } else {
+        saveStudyMaterialToSupabase(resolvedUpdatedItem).catch(console.warn);
+        syncMaterialBlobToCloudInBackground(resolvedUpdatedItem);
+      }
+    }
   };
 
   const deleteStudyMaterial = (id: string) => {
@@ -1558,7 +1628,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     }
     const stored = await getStoredFile(`material:${mat.id}`, isVideoMaterial(mat));
-    return stored || undefined;
+    if (stored) return stored;
+
+    // Fallback: re-check Supabase in case an admin uploaded a cloud URL from another browser/device
+    const remoteMats = await fetchStudyMaterialsFromSupabase();
+    if (remoteMats && remoteMats.length > 0) {
+      const match = remoteMats.find((r) => r.id === mat.id);
+      if (match?.downloadUrl && isCloudPlayableUrl(match.downloadUrl)) {
+        setStudyMaterials((localMats) => mergeStudyMaterialLists(localMats, remoteMats));
+        return match.downloadUrl;
+      }
+    }
+    return undefined;
   };
 
   const addGalleryItem = (itemData: Omit<GalleryItem, 'id'>) => {
@@ -4554,6 +4635,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         deleteStudyMaterial,
         clearAllStudyMaterials,
         resolveMaterialUrl,
+        refreshStudyMaterialsFromCloud,
         gallery,
         addGalleryItem,
         deleteGalleryItem,

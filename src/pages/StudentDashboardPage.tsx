@@ -21,6 +21,7 @@ import {
   Users,
   UserCheck,
   Video,
+  RefreshCw,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { StudyMaterial } from '../types';
@@ -47,6 +48,7 @@ export const StudentDashboardPage: React.FC = () => {
     isStudentAllowedMockTest,
     getStudentLiveBatches,
     resolveMaterialUrl,
+    refreshStudyMaterialsFromCloud,
   } = useApp();
 
   // Nothing auto-opened: let the student click what they want to see
@@ -55,6 +57,7 @@ export const StudentDashboardPage: React.FC = () => {
   const [resourceSearch, setResourceSearch] = useState('');
   const [resourceTypeFilter, setResourceTypeFilter] = useState('ALL');
   const [activeResourceModal, setActiveResourceModal] = useState<StudyMaterial | null>(null);
+  const [isRetryingResourceSync, setIsRetryingResourceSync] = useState(false);
   const [previewResource, setPreviewResource] = useState<{
     mat: StudyMaterial;
     sourceUrl: string;
@@ -333,9 +336,17 @@ export const StudentDashboardPage: React.FC = () => {
   };
 
   const handlePreviewResource = async (mat: StudyMaterial) => {
-    const resolvedUrl = await resolveMaterialUrl(mat);
+    let resolvedUrl = await resolveMaterialUrl(mat);
     if (!resolvedUrl) {
-      setActiveResourceModal(mat);
+      const refreshed = await refreshStudyMaterialsFromCloud();
+      const latest = refreshed.find((m) => m.id === mat.id) || mat;
+      resolvedUrl = await resolveMaterialUrl(latest);
+      if (!resolvedUrl) {
+        setActiveResourceModal(latest);
+        return;
+      }
+      setActiveResourceModal(null);
+      setPreviewResource({ mat: latest, sourceUrl: resolvedUrl });
       return;
     }
     setActiveResourceModal(null);
@@ -1129,9 +1140,27 @@ export const StudentDashboardPage: React.FC = () => {
 
             <div className="flex items-center gap-2.5 flex-wrap">
               {isVideoMaterial(activeResourceModal) ? (
-                <div className="w-full p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
-                  No video file or streaming link is currently available in this browser for this lecture. Please ask the administrator to upload or attach the video.
-                </div>
+                <>
+                  <div className="w-full p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
+                    This lecture video does not have a synced cloud video stream in this browser yet. Please ask the administrator to upload it to Cloud Storage or attach a YouTube / Google Drive link, then click Retry Sync.
+                  </div>
+                  <button
+                    type="button"
+                    disabled={isRetryingResourceSync}
+                    onClick={async () => {
+                      setIsRetryingResourceSync(true);
+                      try {
+                        await handlePreviewResource(activeResourceModal);
+                      } finally {
+                        setIsRetryingResourceSync(false);
+                      }
+                    }}
+                    className="flex-1 py-2.5 px-4 rounded-xl font-bold text-xs text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-60 transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${isRetryingResourceSync ? 'animate-spin' : ''}`} />
+                    <span>{isRetryingResourceSync ? 'Checking Cloud...' : 'Retry Cloud Sync'}</span>
+                  </button>
+                </>
               ) : (
                 <>
                   {activeResourceModal.downloadUrl && (

@@ -1,4 +1,4 @@
-import { supabase } from '../lib/supabase';
+import { supabase, SUPABASE_STORAGE_BUCKET } from '../lib/supabase';
 import {
   AdmissionInquiry,
   ContactMessage,
@@ -11,7 +11,12 @@ import {
   SiteSettings,
   AdminAccount,
 } from '../types';
-import { IDB_MARKER } from '../utils/fileStorage';
+import {
+  IDB_MARKER,
+  dataUrlToUint8Array,
+  inferVideoMimeFromName,
+  isVideoFileName,
+} from '../utils/fileStorage';
 
 /**
  * Transforms an AdmissionInquiry object to match database columns and keeps raw JSON
@@ -624,6 +629,177 @@ function mapStudyMaterialToRow(mat: StudyMaterial) {
     published: mat.published !== undefined ? mat.published : true,
     raw_data: cleanRaw,
   };
+}
+
+export interface StorageUploadResult {
+  success: boolean;
+  publicUrl?: string;
+  bucket?: string;
+  error?: string;
+  reason?: 'bucket_missing' | 'policy_denied' | 'file_too_large' | 'network' | 'unknown';
+}
+
+function classifyStorageUploadError(
+  message?: string,
+  statusCode?: string | number
+): StorageUploadResult['reason'] {
+  const lower = (message || '').toLowerCase();
+  const code = String(statusCode || '');
+  if (
+    code === '413' ||
+    lower.includes('payload too large') ||
+    lower.includes('maximum allowed size') ||
+    lower.includes('too large') ||
+    lower.includes('entity too large')
+  ) {
+    return 'file_too_large';
+  }
+  if (
+    code === '403' ||
+    code === '401' ||
+    lower.includes('row-level security') ||
+    lower.includes('violates row') ||
+    lower.includes('unauthorized') ||
+    lower.includes('permission') ||
+    lower.includes('policy')
+  ) {
+    return 'policy_denied';
+  }
+  if (code === '404' || lower.includes('bucket not found') || lower.includes('not found')) {
+    return 'bucket_missing';
+  }
+  if (lower.includes('network') || lower.includes('failed to fetch')) {
+    return 'network';
+  }
+  return 'unknown';
+}
+
+/**
+ * Uploads a StudyMaterial binary (Blob/File or data: URL) to Supabase Storage so students on all devices
+ * get a permanent HTTPS streaming/download URL.
+ */
+export async function uploadMaterialFileToSupabaseStorage(
+  materialId: string,
+  source: Blob | string,
+  fileName: string,
+  declaredMimeType?: string
+): Promise<StorageUploadResult> {
+  try {
+    let uploadBlob: Blob;
+    if (typeof source === 'string') {
+      if (!source.startsWith('data:')) {
+        if (source.startsWith('http://') || source.startsWith('https://')) {
+          return { success: true, publicUrl: source };
+        }
+        return { success: false, error: 'Unsupported file source for cloud upload.', reason: 'unknown' };
+      }
+      const decoded = dataUrlToUint8Array(source, fileName);
+      if (!decoded) {
+        return { success: false, error: 'Could not decode file bytes for upload.', reason: 'unknown' };
+      }
+      const buffer = decoded.bytes.buffer.slice(
+        decoded.bytes.byteOffset,
+        decoded.bytes.byteOffset + decoded.bytes.byteLength
+      ) as ArrayBuffer;
+      uploadBlob = new Blob([buffer], { type: declaredMimeType || decoded.mimeType });
+    } else {
+      uploadBlob = source;
+    }
+
+    const safeFileName = (fileName || 'resource.bin')
+      .replace(/[^A-Za-z0-9._-]+/g, '_')
+      .replace(/^_+|_+$/g, '') || 'resource.bin';
+    const objectPath = `${materialId}/${Date.now()}-${safeFileName}`;
+
+    let contentType = uploadBlob.type || declaredMimeType || '';
+    if (!contentType || contentType === 'application/octet-stream') {
+      if (isVideoFileName(safeFileName)) {
+        contentType = inferVideoMimeFromName(safeFileName, contentType);
+      } else if (safeFileName.toLowerCase().endsWith('.pdf')) {
+        contentType = 'application/pdf';
+      } else {
+        contentType = 'application/octet-stream';
+      }
+    }
+
+    const candidateBuckets = [SUPABASE_STORAGE_BUCKET, 'materials', 'videos', 'public', 'uploads'];
+    try {
+      const { data: listed } = await supabase.storage.listBuckets();
+      if (Array.isArray(listed)) {
+        for (const b of listed) {
+          if (b?.id && !candidateBuckets.includes(b.id)) {
+            candidateBuckets.push(b.id);
+          }
+        }
+      }
+    } catch {
+      // listBuckets often requires elevated permissions; fall back to probing candidateBuckets
+    }
+
+    let lastErrorMsg = 'Cloud storage bucket is not configured.';
+    let lastReason: StorageUploadResult['reason'] = 'bucket_missing';
+
+    for (const bucket of candidateBuckets) {
+      const attemptUpload = async () =>
+        supabase.storage.from(bucket).upload(objectPath, uploadBlob, {
+          contentType,
+          cacheControl: '3600',
+          upsert: true,
+        });
+
+      let { data, error } = await attemptUpload();
+
+      if (error) {
+        const errAny = error as any;
+        const reason = classifyStorageUploadError(error.message, errAny?.statusCode ?? errAny?.status);
+        lastErrorMsg = error.message || lastErrorMsg;
+        lastReason = reason;
+
+        if (reason === 'bucket_missing' && bucket === SUPABASE_STORAGE_BUCKET) {
+          // Try creating the public bucket once in case storage policies allow it
+          const createRes = await supabase.storage.createBucket(SUPABASE_STORAGE_BUCKET, {
+            public: true,
+          });
+          if (!createRes.error) {
+            const retry = await attemptUpload();
+            data = retry.data;
+            error = retry.error;
+            if (!error && data?.path) {
+              const { data: pub } = supabase.storage.from(bucket).getPublicUrl(data.path);
+              if (pub?.publicUrl) {
+                return { success: true, publicUrl: pub.publicUrl, bucket };
+              }
+            }
+          }
+        }
+
+        // Stop immediately on size-limit or policy errors instead of retrying other buckets unnecessarily
+        if (reason === 'file_too_large') {
+          return { success: false, bucket, error: lastErrorMsg, reason };
+        }
+        continue;
+      }
+
+      if (data?.path) {
+        const { data: pub } = supabase.storage.from(bucket).getPublicUrl(data.path);
+        if (pub?.publicUrl) {
+          return { success: true, publicUrl: pub.publicUrl, bucket };
+        }
+      }
+    }
+
+    return {
+      success: false,
+      error: lastErrorMsg,
+      reason: lastReason,
+    };
+  } catch (err: any) {
+    return {
+      success: false,
+      error: err?.message || 'Unexpected error during cloud upload.',
+      reason: classifyStorageUploadError(err?.message),
+    };
+  }
 }
 
 /**

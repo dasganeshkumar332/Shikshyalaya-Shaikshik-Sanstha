@@ -25,6 +25,7 @@ import {
   Users,
   UserCheck,
   Check,
+  RefreshCw,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { StudyMaterial, Course } from '../types';
@@ -48,6 +49,7 @@ export const StudyMaterialsPage: React.FC = () => {
     getStudentLiveBatchIds,
     subjectsMatch,
     resolveMaterialUrl,
+    refreshStudyMaterialsFromCloud,
   } = useApp();
 
   const liveStudentBatches = getStudentLiveBatches();
@@ -115,6 +117,8 @@ export const StudyMaterialsPage: React.FC = () => {
   const [filterEnrolledOnly, setFilterEnrolledOnly] = useState(false);
   const [dateSortOrder, setDateSortOrder] = useState<DateSortOrder>('desc');
   const [activeVideoModal, setActiveVideoModal] = useState<StudyMaterial | null>(null);
+  const [isRetryingVideoSync, setIsRetryingVideoSync] = useState(false);
+  const [videoRetryNotice, setVideoRetryNotice] = useState<string | null>(null);
   const [restrictedMaterial, setRestrictedMaterial] = useState<StudyMaterial | null>(null);
   const [downloadSuccessModal, setDownloadSuccessModal] = useState<StudyMaterial | null>(null);
   const [previewResource, setPreviewResource] = useState<{
@@ -634,12 +638,22 @@ export const StudyMaterialsPage: React.FC = () => {
       return;
     }
 
-    const resolvedUrl = await resolveMaterialUrl(material);
+    let resolvedUrl = await resolveMaterialUrl(material);
     if (!resolvedUrl) {
+      const refreshed = await refreshStudyMaterialsFromCloud();
+      const latest = refreshed.find((m) => m.id === material.id);
+      if (latest) {
+        resolvedUrl = await resolveMaterialUrl(latest);
+        if (resolvedUrl) {
+          setPreviewResource({ mat: latest, sourceUrl: resolvedUrl });
+          return;
+        }
+      }
       if (isVideoMaterial(material)) {
-        setActiveVideoModal(material);
+        setVideoRetryNotice(null);
+        setActiveVideoModal(latest || material);
       } else {
-        setDownloadSuccessModal(material);
+        setDownloadSuccessModal(latest || material);
       }
       return;
     }
@@ -657,9 +671,19 @@ export const StudyMaterialsPage: React.FC = () => {
       setRestrictedMaterial(material);
       return;
     }
-    const resolvedUrl = await resolveMaterialUrl(material);
+    let resolvedUrl = await resolveMaterialUrl(material);
     if (!resolvedUrl) {
-      setActiveVideoModal(material);
+      const refreshed = await refreshStudyMaterialsFromCloud();
+      const latest = refreshed.find((m) => m.id === material.id);
+      if (latest) {
+        resolvedUrl = await resolveMaterialUrl(latest);
+        if (resolvedUrl) {
+          setPreviewResource({ mat: latest, sourceUrl: resolvedUrl });
+          return;
+        }
+      }
+      setVideoRetryNotice(null);
+      setActiveVideoModal(latest || material);
       return;
     }
     setPreviewResource({ mat: material, sourceUrl: resolvedUrl });
@@ -1690,12 +1714,15 @@ export const StudyMaterialsPage: React.FC = () => {
         )}
       </div>
 
-      {/* Unavailable Video Info Modal (when admin did not attach a video file/URL yet) */}
+      {/* Unavailable Video Info Modal (when admin uploaded locally in another browser or did not attach cloud link yet) */}
       {activeVideoModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-md animate-fadeIn">
           <div className="bg-slate-900 text-white rounded-3xl max-w-lg w-full overflow-hidden shadow-2xl border border-slate-700 p-6 space-y-4 relative">
             <button
-              onClick={() => setActiveVideoModal(null)}
+              onClick={() => {
+                setActiveVideoModal(null);
+                setVideoRetryNotice(null);
+              }}
               className="absolute top-4 right-4 p-1.5 rounded-full text-slate-400 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer"
               aria-label="Close video dialog"
             >
@@ -1710,6 +1737,10 @@ export const StudyMaterialsPage: React.FC = () => {
                   Recorded Video Lecture • View Only
                 </span>
                 <h4 className="text-base font-bold text-white leading-snug">{activeVideoModal.title}</h4>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  {activeVideoModal.subject}
+                  {activeVideoModal.fileSize ? ` • ${activeVideoModal.fileSize}` : ''}
+                </p>
               </div>
             </div>
             <div className="p-4 rounded-2xl bg-slate-800/80 border border-slate-700 text-xs text-slate-300 space-y-2">
@@ -1717,13 +1748,46 @@ export const StudyMaterialsPage: React.FC = () => {
                 Video stream is not available in this browser yet.
               </p>
               <p className="text-slate-400 leading-relaxed">
-                No playable video file or external video link was found for this lecture. Please contact the administrator to attach or re-upload the video.
+                This lecture video does not have a synced cloud video file or streaming link (YouTube / Google Drive / Cloud Storage) attached yet, or it was saved only inside the uploader&apos;s browser. Please ask the administrator to sync the video or attach a cloud link, then click <strong>Retry Sync</strong>.
               </p>
+              {videoRetryNotice && (
+                <p className="text-[11px] text-rose-300 font-semibold pt-1">{videoRetryNotice}</p>
+              )}
             </div>
-            <div className="flex justify-end">
+            <div className="flex items-center justify-end gap-2.5">
               <button
                 type="button"
-                onClick={() => setActiveVideoModal(null)}
+                disabled={isRetryingVideoSync}
+                onClick={async () => {
+                  setIsRetryingVideoSync(true);
+                  setVideoRetryNotice(null);
+                  try {
+                    const refreshed = await refreshStudyMaterialsFromCloud();
+                    const latest = refreshed.find((m) => m.id === activeVideoModal.id) || activeVideoModal;
+                    const resolved = await resolveMaterialUrl(latest);
+                    if (resolved) {
+                      setActiveVideoModal(null);
+                      setPreviewResource({ mat: latest, sourceUrl: resolved });
+                    } else {
+                      setVideoRetryNotice(
+                        'Still no cloud video stream found yet. Ask Admin to upload to Cloud Storage or attach a video link.'
+                      );
+                    }
+                  } finally {
+                    setIsRetryingVideoSync(false);
+                  }
+                }}
+                className="px-4 py-2 rounded-xl text-xs font-bold bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isRetryingVideoSync ? 'animate-spin' : ''}`} />
+                <span>{isRetryingVideoSync ? 'Checking Cloud...' : 'Retry Sync'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveVideoModal(null);
+                  setVideoRetryNotice(null);
+                }}
                 className="px-4 py-2 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-700 text-white cursor-pointer"
               >
                 Close

@@ -30,6 +30,8 @@ const forcedVideoBlobUrls = new Set<string>();
 const idbBlobUrlCache = new Map<string, string>();
 // Track last persisted value per IndexedDB key to prevent redundant writes and self-revocation
 const idbStoredValueCache = new Map<string, Blob | string>();
+// Track in-flight IndexedDB writes so concurrent getStoredFile calls wait for commit
+const pendingWrites = new Map<string, Promise<boolean>>();
 
 export function registerTransientBlob(blobUrl: string, blob: Blob, isVideo = false): void {
   transientBlobMap.set(blobUrl, blob);
@@ -55,48 +57,107 @@ export function isRegisteredVideoBlob(blobUrl?: string): boolean {
   return Boolean(blob && blob.type.toLowerCase().startsWith('video/'));
 }
 
+export function isCloudPlayableUrl(url?: string): boolean {
+  if (!url) return false;
+  const trimmed = url.trim();
+  return (
+    trimmed.startsWith('https://') ||
+    trimmed.startsWith('http://') ||
+    trimmed.startsWith('data:')
+  );
+}
+
+export function isUsableMaterialUrl(url?: string): boolean {
+  if (!url || url === IDB_MARKER) return false;
+  if (url.startsWith('blob:')) {
+    return Boolean(transientBlobMap.get(url));
+  }
+  return true;
+}
+
+export async function waitForStoredFileWrites(): Promise<void> {
+  if (pendingWrites.size === 0) return;
+  await Promise.allSettled(Array.from(pendingWrites.values()));
+}
+
 export async function putStoredFile(
   key: string,
   value: string | Blob,
   activeBlobUrl?: string
 ): Promise<boolean> {
-  try {
-    const alreadyCachedUrl = idbBlobUrlCache.get(key);
-    if (
-      idbStoredValueCache.get(key) === value &&
-      (!activeBlobUrl || alreadyCachedUrl === activeBlobUrl)
-    ) {
-      return true;
-    }
-
-    if (value instanceof Blob) {
-      if (alreadyCachedUrl && alreadyCachedUrl !== activeBlobUrl) {
-        URL.revokeObjectURL(alreadyCachedUrl);
-        transientBlobMap.delete(alreadyCachedUrl);
-        forcedVideoBlobUrls.delete(alreadyCachedUrl);
-        idbBlobUrlCache.delete(key);
-      }
-      if (activeBlobUrl) {
-        idbBlobUrlCache.set(key, activeBlobUrl);
-      }
-    }
-
-    const db = await openFilesDb();
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, 'readwrite');
-      tx.objectStore(STORE_NAME).put(value, key);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-    });
-    idbStoredValueCache.set(key, value);
+  const alreadyCachedUrl = idbBlobUrlCache.get(key);
+  if (
+    idbStoredValueCache.get(key) === value &&
+    (!activeBlobUrl || alreadyCachedUrl === activeBlobUrl)
+  ) {
     return true;
-  } catch (err) {
-    console.warn('IndexedDB putStoredFile error:', err);
-    return false;
   }
+
+  if (value instanceof Blob) {
+    if (alreadyCachedUrl && alreadyCachedUrl !== activeBlobUrl) {
+      URL.revokeObjectURL(alreadyCachedUrl);
+      transientBlobMap.delete(alreadyCachedUrl);
+      forcedVideoBlobUrls.delete(alreadyCachedUrl);
+      idbBlobUrlCache.delete(key);
+    }
+    if (activeBlobUrl) {
+      idbBlobUrlCache.set(key, activeBlobUrl);
+      registerTransientBlob(activeBlobUrl, value, value.type.toLowerCase().startsWith('video/'));
+    }
+  }
+  idbStoredValueCache.set(key, value);
+
+  let writePromise!: Promise<boolean>;
+  writePromise = (async () => {
+    try {
+      const db = await openFilesDb();
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction(STORE_NAME, 'readwrite');
+        tx.objectStore(STORE_NAME).put(value, key);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+      return true;
+    } catch (err) {
+      console.warn('IndexedDB putStoredFile error:', err);
+      return false;
+    } finally {
+      if (pendingWrites.get(key) === writePromise) {
+        pendingWrites.delete(key);
+      }
+    }
+  })();
+
+  pendingWrites.set(key, writePromise);
+  return writePromise;
+}
+
+function resolveCachedFallback(key: string, isVideoHint: boolean): string | null {
+  const cachedUrl = idbBlobUrlCache.get(key);
+  if (cachedUrl) return cachedUrl;
+  const cachedVal = idbStoredValueCache.get(key);
+  if (typeof cachedVal === 'string') return cachedVal;
+  if (cachedVal instanceof Blob) {
+    const isVid = isVideoHint || cachedVal.type.toLowerCase().startsWith('video/');
+    const url = URL.createObjectURL(cachedVal);
+    registerTransientBlob(url, cachedVal, isVid);
+    idbBlobUrlCache.set(key, url);
+    return url;
+  }
+  return null;
 }
 
 export async function getStoredFile(key: string, isVideoHint = false): Promise<string | null> {
+  const inflight = pendingWrites.get(key);
+  if (inflight) {
+    await inflight.catch(() => false);
+  }
+
+  const immediateCached = resolveCachedFallback(key, isVideoHint);
+  if (immediateCached) {
+    return immediateCached;
+  }
+
   try {
     const db = await openFilesDb();
     return await new Promise<string | null>((resolve, reject) => {
@@ -130,12 +191,16 @@ export async function getStoredFile(key: string, isVideoHint = false): Promise<s
     });
   } catch (err) {
     console.warn('IndexedDB getStoredFile error:', err);
-    return null;
+    return resolveCachedFallback(key, isVideoHint);
   }
 }
 
 export async function deleteStoredFile(key: string): Promise<void> {
   try {
+    const inflight = pendingWrites.get(key);
+    if (inflight) {
+      await inflight.catch(() => false);
+    }
     const cached = idbBlobUrlCache.get(key);
     if (cached) {
       URL.revokeObjectURL(cached);
