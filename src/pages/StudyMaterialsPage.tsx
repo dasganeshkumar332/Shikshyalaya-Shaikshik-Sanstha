@@ -117,6 +117,7 @@ export const StudyMaterialsPage: React.FC = () => {
   const [filterEnrolledOnly, setFilterEnrolledOnly] = useState(false);
   const [dateSortOrder, setDateSortOrder] = useState<DateSortOrder>('desc');
   const [activeVideoModal, setActiveVideoModal] = useState<StudyMaterial | null>(null);
+  const [loadingMaterialId, setLoadingMaterialId] = useState<string | null>(null);
   const [isRetryingVideoSync, setIsRetryingVideoSync] = useState(false);
   const [videoRetryNotice, setVideoRetryNotice] = useState<string | null>(null);
   const [restrictedMaterial, setRestrictedMaterial] = useState<StudyMaterial | null>(null);
@@ -638,26 +639,31 @@ export const StudyMaterialsPage: React.FC = () => {
       return;
     }
 
-    let resolvedUrl = await resolveMaterialUrl(material);
-    if (!resolvedUrl) {
-      const refreshed = await refreshStudyMaterialsFromCloud();
-      const latest = refreshed.find((m) => m.id === material.id);
-      if (latest) {
-        resolvedUrl = await resolveMaterialUrl(latest);
-        if (resolvedUrl) {
-          setPreviewResource({ mat: latest, sourceUrl: resolvedUrl });
-          return;
+    setLoadingMaterialId(material.id);
+    try {
+      let resolvedUrl = await resolveMaterialUrl(material);
+      if (!resolvedUrl) {
+        const refreshed = await refreshStudyMaterialsFromCloud();
+        const latest = refreshed.find((m) => m.id === material.id);
+        if (latest) {
+          resolvedUrl = await resolveMaterialUrl(latest);
+          if (resolvedUrl) {
+            setPreviewResource({ mat: latest, sourceUrl: resolvedUrl });
+            return;
+          }
         }
+        if (isVideoMaterial(material)) {
+          setVideoRetryNotice(null);
+          setActiveVideoModal(latest || material);
+        } else {
+          setDownloadSuccessModal(latest || material);
+        }
+        return;
       }
-      if (isVideoMaterial(material)) {
-        setVideoRetryNotice(null);
-        setActiveVideoModal(latest || material);
-      } else {
-        setDownloadSuccessModal(latest || material);
-      }
-      return;
+      setPreviewResource({ mat: material, sourceUrl: resolvedUrl });
+    } finally {
+      setLoadingMaterialId(null);
     }
-    setPreviewResource({ mat: material, sourceUrl: resolvedUrl });
   };
 
   const closePreviewResource = () => {
@@ -671,22 +677,27 @@ export const StudyMaterialsPage: React.FC = () => {
       setRestrictedMaterial(material);
       return;
     }
-    let resolvedUrl = await resolveMaterialUrl(material);
-    if (!resolvedUrl) {
-      const refreshed = await refreshStudyMaterialsFromCloud();
-      const latest = refreshed.find((m) => m.id === material.id);
-      if (latest) {
-        resolvedUrl = await resolveMaterialUrl(latest);
-        if (resolvedUrl) {
-          setPreviewResource({ mat: latest, sourceUrl: resolvedUrl });
-          return;
+    setLoadingMaterialId(material.id);
+    try {
+      let resolvedUrl = await resolveMaterialUrl(material);
+      if (!resolvedUrl) {
+        const refreshed = await refreshStudyMaterialsFromCloud();
+        const latest = refreshed.find((m) => m.id === material.id);
+        if (latest) {
+          resolvedUrl = await resolveMaterialUrl(latest);
+          if (resolvedUrl) {
+            setPreviewResource({ mat: latest, sourceUrl: resolvedUrl });
+            return;
+          }
         }
+        setVideoRetryNotice(null);
+        setActiveVideoModal(latest || material);
+        return;
       }
-      setVideoRetryNotice(null);
-      setActiveVideoModal(latest || material);
-      return;
+      setPreviewResource({ mat: material, sourceUrl: resolvedUrl });
+    } finally {
+      setLoadingMaterialId(null);
     }
-    setPreviewResource({ mat: material, sourceUrl: resolvedUrl });
   };
 
   const resetAllFilters = () => {
@@ -1652,11 +1663,21 @@ export const StudyMaterialsPage: React.FC = () => {
                           isVideo ? (
                             <button
                               type="button"
+                              disabled={loadingMaterialId === mat.id}
                               onClick={() => handleOpenVideo(mat)}
-                              className="px-3.5 py-2 rounded-xl text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 transition-colors flex items-center gap-1.5 shadow-sm cursor-pointer"
+                              className="px-3.5 py-2 rounded-xl text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 disabled:opacity-70 transition-colors flex items-center gap-1.5 shadow-sm cursor-pointer"
                             >
-                              <Play className="w-3.5 h-3.5 fill-current" />
-                              <span>Watch Video</span>
+                              {loadingMaterialId === mat.id ? (
+                                <>
+                                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                                  <span>Loading Stream...</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Play className="w-3.5 h-3.5 fill-current" />
+                                  <span>Watch Video</span>
+                                </>
+                              )}
                             </button>
                           ) : (
                             <div className="flex items-center gap-2 shrink-0">

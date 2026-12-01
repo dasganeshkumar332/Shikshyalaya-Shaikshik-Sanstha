@@ -36,9 +36,12 @@ import {
   getStoredFile,
   deleteStoredFile,
   getTransientBlob,
+  createTransientBlobUrl,
   isVideoMaterial,
   isCloudPlayableUrl,
   isUsableMaterialUrl,
+  CHUNKED_PREFIX,
+  DBCHUNKS_PREFIX,
   IDB_MARKER,
 } from '../utils/fileStorage';
 import { normalizeMobileNumber, mobileMatches } from '../utils/phone';
@@ -71,6 +74,7 @@ import {
   clearAllNoticesFromSupabase,
   saveStudyMaterialToSupabase,
   uploadMaterialFileToSupabaseStorage,
+  resolveChunkedMaterialToBlob,
   deleteStudyMaterialFromSupabase,
   clearAllStudyMaterialsFromSupabase,
   fetchStudyMaterialsFromSupabase,
@@ -1616,8 +1620,39 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     } catch {}
   };
 
+  const pendingChunkResolves = React.useRef<Map<string, Promise<string | undefined>>>(new Map());
+
+  const resolveChunkedUrl = async (mat: StudyMaterial, manifestUrl: string): Promise<string | undefined> => {
+    const cachedStored = await getStoredFile(`material:${mat.id}`, isVideoMaterial(mat));
+    if (cachedStored) return cachedStored;
+
+    const existingPromise = pendingChunkResolves.current.get(mat.id);
+    if (existingPromise) return existingPromise;
+
+    const promise = (async () => {
+      try {
+        const assembledBlob = await resolveChunkedMaterialToBlob(manifestUrl);
+        if (!assembledBlob) return undefined;
+        const blobUrl = createTransientBlobUrl(assembledBlob, isVideoMaterial(mat));
+        putStoredFile(`material:${mat.id}`, assembledBlob, blobUrl).catch(console.warn);
+        return blobUrl;
+      } finally {
+        pendingChunkResolves.current.delete(mat.id);
+      }
+    })();
+
+    pendingChunkResolves.current.set(mat.id, promise);
+    return promise;
+  };
+
   const resolveMaterialUrl = async (mat: StudyMaterial): Promise<string | undefined> => {
     if (mat.downloadUrl && mat.downloadUrl !== IDB_MARKER) {
+      if (
+        mat.downloadUrl.startsWith(CHUNKED_PREFIX) ||
+        mat.downloadUrl.startsWith(DBCHUNKS_PREFIX)
+      ) {
+        return resolveChunkedUrl(mat, mat.downloadUrl);
+      }
       if (mat.downloadUrl.startsWith('blob:')) {
         if (getTransientBlob(mat.downloadUrl)) {
           return mat.downloadUrl;
@@ -1636,6 +1671,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const match = remoteMats.find((r) => r.id === mat.id);
       if (match?.downloadUrl && isCloudPlayableUrl(match.downloadUrl)) {
         setStudyMaterials((localMats) => mergeStudyMaterialLists(localMats, remoteMats));
+        if (
+          match.downloadUrl.startsWith(CHUNKED_PREFIX) ||
+          match.downloadUrl.startsWith(DBCHUNKS_PREFIX)
+        ) {
+          return resolveChunkedUrl(match, match.downloadUrl);
+        }
         return match.downloadUrl;
       }
     }

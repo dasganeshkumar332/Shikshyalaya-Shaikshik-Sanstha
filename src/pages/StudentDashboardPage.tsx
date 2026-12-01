@@ -57,6 +57,7 @@ export const StudentDashboardPage: React.FC = () => {
   const [resourceSearch, setResourceSearch] = useState('');
   const [resourceTypeFilter, setResourceTypeFilter] = useState('ALL');
   const [activeResourceModal, setActiveResourceModal] = useState<StudyMaterial | null>(null);
+  const [loadingResourceId, setLoadingResourceId] = useState<string | null>(null);
   const [isRetryingResourceSync, setIsRetryingResourceSync] = useState(false);
   const [previewResource, setPreviewResource] = useState<{
     mat: StudyMaterial;
@@ -336,21 +337,26 @@ export const StudentDashboardPage: React.FC = () => {
   };
 
   const handlePreviewResource = async (mat: StudyMaterial) => {
-    let resolvedUrl = await resolveMaterialUrl(mat);
-    if (!resolvedUrl) {
-      const refreshed = await refreshStudyMaterialsFromCloud();
-      const latest = refreshed.find((m) => m.id === mat.id) || mat;
-      resolvedUrl = await resolveMaterialUrl(latest);
+    setLoadingResourceId(mat.id);
+    try {
+      let resolvedUrl = await resolveMaterialUrl(mat);
       if (!resolvedUrl) {
-        setActiveResourceModal(latest);
+        const refreshed = await refreshStudyMaterialsFromCloud();
+        const latest = refreshed.find((m) => m.id === mat.id) || mat;
+        resolvedUrl = await resolveMaterialUrl(latest);
+        if (!resolvedUrl) {
+          setActiveResourceModal(latest);
+          return;
+        }
+        setActiveResourceModal(null);
+        setPreviewResource({ mat: latest, sourceUrl: resolvedUrl });
         return;
       }
       setActiveResourceModal(null);
-      setPreviewResource({ mat: latest, sourceUrl: resolvedUrl });
-      return;
+      setPreviewResource({ mat, sourceUrl: resolvedUrl });
+    } finally {
+      setLoadingResourceId(null);
     }
-    setActiveResourceModal(null);
-    setPreviewResource({ mat, sourceUrl: resolvedUrl });
   };
 
   const closePreviewResource = () => {
@@ -710,11 +716,21 @@ export const StudentDashboardPage: React.FC = () => {
                               {isVideo ? (
                                 <button
                                   type="button"
+                                  disabled={loadingResourceId === mat.id}
                                   onClick={() => handlePreviewResource(mat)}
-                                  className="px-4 py-2 rounded-xl font-bold text-white bg-rose-600 hover:bg-rose-700 flex items-center justify-center gap-1.5 cursor-pointer shadow-xs"
+                                  className="px-4 py-2 rounded-xl font-bold text-white bg-rose-600 hover:bg-rose-700 disabled:opacity-70 flex items-center justify-center gap-1.5 cursor-pointer shadow-xs"
                                 >
-                                  <Play className="w-3.5 h-3.5 fill-current" />
-                                  <span>Watch Video</span>
+                                  {loadingResourceId === mat.id ? (
+                                    <>
+                                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                                      <span>Loading Stream...</span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Play className="w-3.5 h-3.5 fill-current" />
+                                      <span>Watch Video</span>
+                                    </>
+                                  )}
                                 </button>
                               ) : (
                                 <>

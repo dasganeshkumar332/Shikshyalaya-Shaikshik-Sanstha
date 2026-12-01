@@ -57,13 +57,56 @@ export function isRegisteredVideoBlob(blobUrl?: string): boolean {
   return Boolean(blob && blob.type.toLowerCase().startsWith('video/'));
 }
 
+export const CHUNKED_PREFIX = 'chunked:';
+export const DBCHUNKS_PREFIX = 'dbchunks:';
+
+export interface ChunkedStorageManifest {
+  v: number;
+  mime: string;
+  size: number;
+  name: string;
+  urls: string[];
+}
+
+export interface DbChunksManifest {
+  v: number;
+  mime: string;
+  size: number;
+  name: string;
+  keys: string[];
+}
+
+export function parseChunkedManifest(url?: string): ChunkedStorageManifest | null {
+  if (!url || !url.startsWith(CHUNKED_PREFIX)) return null;
+  try {
+    const parsed = JSON.parse(url.slice(CHUNKED_PREFIX.length));
+    if (parsed && Array.isArray(parsed.urls) && parsed.urls.length > 0) {
+      return parsed as ChunkedStorageManifest;
+    }
+  } catch {}
+  return null;
+}
+
+export function parseDbChunksManifest(url?: string): DbChunksManifest | null {
+  if (!url || !url.startsWith(DBCHUNKS_PREFIX)) return null;
+  try {
+    const parsed = JSON.parse(url.slice(DBCHUNKS_PREFIX.length));
+    if (parsed && Array.isArray(parsed.keys) && parsed.keys.length > 0) {
+      return parsed as DbChunksManifest;
+    }
+  } catch {}
+  return null;
+}
+
 export function isCloudPlayableUrl(url?: string): boolean {
   if (!url) return false;
   const trimmed = url.trim();
   return (
     trimmed.startsWith('https://') ||
     trimmed.startsWith('http://') ||
-    trimmed.startsWith('data:')
+    trimmed.startsWith('data:') ||
+    trimmed.startsWith(CHUNKED_PREFIX) ||
+    trimmed.startsWith(DBCHUNKS_PREFIX)
   );
 }
 
@@ -250,6 +293,20 @@ export function isExternalVideoUrl(url?: string): boolean {
   const trimmed = url.trim();
   if (!trimmed) return false;
   if (/^data:video\//i.test(trimmed)) return true;
+  if (trimmed.startsWith(CHUNKED_PREFIX)) {
+    const manifest = parseChunkedManifest(trimmed);
+    return Boolean(
+      manifest &&
+        (manifest.mime.toLowerCase().startsWith('video/') || isVideoFileName(manifest.name))
+    );
+  }
+  if (trimmed.startsWith(DBCHUNKS_PREFIX)) {
+    const manifest = parseDbChunksManifest(trimmed);
+    return Boolean(
+      manifest &&
+        (manifest.mime.toLowerCase().startsWith('video/') || isVideoFileName(manifest.name))
+    );
+  }
   if (isRegisteredVideoBlob(trimmed)) return true;
   if (isVideoFileName(trimmed)) return true;
   if (/(?:youtube\.com|youtu\.be|vimeo\.com|dailymotion\.com|loom\.com)/i.test(trimmed)) return true;

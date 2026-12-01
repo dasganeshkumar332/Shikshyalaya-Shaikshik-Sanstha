@@ -13,6 +13,10 @@ import {
 } from '../types';
 import {
   IDB_MARKER,
+  CHUNKED_PREFIX,
+  DBCHUNKS_PREFIX,
+  parseChunkedManifest,
+  parseDbChunksManifest,
   dataUrlToUint8Array,
   inferVideoMimeFromName,
   isVideoFileName,
@@ -674,21 +678,39 @@ function classifyStorageUploadError(
   return 'unknown';
 }
 
+async function blobSliceToBase64(blob: Blob): Promise<string> {
+  const buf = await blob.arrayBuffer();
+  const bytes = new Uint8Array(buf);
+  let binary = '';
+  const step = 0x8000;
+  for (let i = 0; i < bytes.length; i += step) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + step));
+  }
+  return btoa(binary);
+}
+
 /**
  * Uploads a StudyMaterial binary (Blob/File or data: URL) to Supabase Storage so students on all devices
- * get a permanent HTTPS streaming/download URL.
+ * get a permanent HTTPS streaming/download URL. Files >35 MB (e.g. 82 MB / 113 MB videos) are automatically
+ * sliced into 15 MB parts to bypass Supabase's 50 MB single-object limit cleanly.
  */
 export async function uploadMaterialFileToSupabaseStorage(
   materialId: string,
   source: Blob | string,
   fileName: string,
-  declaredMimeType?: string
+  declaredMimeType?: string,
+  onProgress?: (percent: number, statusText: string) => void
 ): Promise<StorageUploadResult> {
   try {
     let uploadBlob: Blob;
     if (typeof source === 'string') {
       if (!source.startsWith('data:')) {
-        if (source.startsWith('http://') || source.startsWith('https://')) {
+        if (
+          source.startsWith('http://') ||
+          source.startsWith('https://') ||
+          source.startsWith(CHUNKED_PREFIX) ||
+          source.startsWith(DBCHUNKS_PREFIX)
+        ) {
           return { success: true, publicUrl: source };
         }
         return { success: false, error: 'Unsupported file source for cloud upload.', reason: 'unknown' };
@@ -706,10 +728,11 @@ export async function uploadMaterialFileToSupabaseStorage(
       uploadBlob = source;
     }
 
-    const safeFileName = (fileName || 'resource.bin')
-      .replace(/[^A-Za-z0-9._-]+/g, '_')
-      .replace(/^_+|_+$/g, '') || 'resource.bin';
-    const objectPath = `${materialId}/${Date.now()}-${safeFileName}`;
+    const safeFileName =
+      (fileName || 'resource.bin')
+        .replace(/[^A-Za-z0-9._-]+/g, '_')
+        .replace(/^_+|_+$/g, '') || 'resource.bin';
+    const batchTs = Date.now();
 
     let contentType = uploadBlob.type || declaredMimeType || '';
     if (!contentType || contentType === 'application/octet-stream') {
@@ -736,18 +759,35 @@ export async function uploadMaterialFileToSupabaseStorage(
       // listBuckets often requires elevated permissions; fall back to probing candidateBuckets
     }
 
+    const SINGLE_UPLOAD_LIMIT = 35 * 1024 * 1024;
+    const STORAGE_CHUNK_SIZE = 15 * 1024 * 1024; // 15 MB parts stay safely under Supabase 50 MB limit
+    const isMultiPart = uploadBlob.size > SINGLE_UPLOAD_LIMIT;
+    const totalParts = isMultiPart ? Math.ceil(uploadBlob.size / STORAGE_CHUNK_SIZE) : 1;
+
     let lastErrorMsg = 'Cloud storage bucket is not configured.';
     let lastReason: StorageUploadResult['reason'] = 'bucket_missing';
 
     for (const bucket of candidateBuckets) {
-      const attemptUpload = async () =>
-        supabase.storage.from(bucket).upload(objectPath, uploadBlob, {
-          contentType,
-          cacheControl: '3600',
-          upsert: true,
-        });
+      // Upload Part 0 first (or single file) to verify bucket existence & permissions
+      const firstSlice = isMultiPart
+        ? uploadBlob.slice(0, STORAGE_CHUNK_SIZE, contentType)
+        : uploadBlob;
+      const firstPath = isMultiPart
+        ? `${materialId}/${batchTs}-part-000-${safeFileName}`
+        : `${materialId}/${batchTs}-${safeFileName}`;
 
-      let { data, error } = await attemptUpload();
+      onProgress?.(
+        isMultiPart ? Math.round((1 / (totalParts + 1)) * 100) : 25,
+        isMultiPart
+          ? `Uploading part 1 of ${totalParts} to Cloud Storage...`
+          : 'Uploading file to Cloud Storage...'
+      );
+
+      let { data, error } = await supabase.storage.from(bucket).upload(firstPath, firstSlice, {
+        contentType,
+        cacheControl: '3600',
+        upsert: true,
+      });
 
       if (error) {
         const errAny = error as any;
@@ -756,35 +796,127 @@ export async function uploadMaterialFileToSupabaseStorage(
         lastReason = reason;
 
         if (reason === 'bucket_missing' && bucket === SUPABASE_STORAGE_BUCKET) {
-          // Try creating the public bucket once in case storage policies allow it
           const createRes = await supabase.storage.createBucket(SUPABASE_STORAGE_BUCKET, {
             public: true,
           });
           if (!createRes.error) {
-            const retry = await attemptUpload();
+            const retry = await supabase.storage.from(bucket).upload(firstPath, firstSlice, {
+              contentType,
+              cacheControl: '3600',
+              upsert: true,
+            });
             data = retry.data;
             error = retry.error;
-            if (!error && data?.path) {
-              const { data: pub } = supabase.storage.from(bucket).getPublicUrl(data.path);
-              if (pub?.publicUrl) {
-                return { success: true, publicUrl: pub.publicUrl, bucket };
-              }
-            }
           }
         }
-
-        // Stop immediately on size-limit or policy errors instead of retrying other buckets unnecessarily
-        if (reason === 'file_too_large') {
-          return { success: false, bucket, error: lastErrorMsg, reason };
+        if (error) {
+          if (reason === 'file_too_large' && !isMultiPart) {
+            return { success: false, bucket, error: lastErrorMsg, reason };
+          }
+          continue;
         }
-        continue;
       }
 
-      if (data?.path) {
-        const { data: pub } = supabase.storage.from(bucket).getPublicUrl(data.path);
-        if (pub?.publicUrl) {
-          return { success: true, publicUrl: pub.publicUrl, bucket };
+      if (!data?.path) continue;
+      const { data: firstPub } = supabase.storage.from(bucket).getPublicUrl(data.path);
+      if (!firstPub?.publicUrl) continue;
+
+      if (!isMultiPart) {
+        onProgress?.(100, 'Synced to Cloud Storage.');
+        return { success: true, publicUrl: firstPub.publicUrl, bucket };
+      }
+
+      // Upload remaining parts 1..totalParts-1 sequentially to keep memory flat & reliable
+      const chunkUrls: string[] = [firstPub.publicUrl];
+      let chunkFailed = false;
+      for (let i = 1; i < totalParts; i++) {
+        const start = i * STORAGE_CHUNK_SIZE;
+        const end = Math.min(uploadBlob.size, start + STORAGE_CHUNK_SIZE);
+        const partBlob = uploadBlob.slice(start, end, contentType);
+        const partPath = `${materialId}/${batchTs}-part-${String(i).padStart(3, '0')}-${safeFileName}`;
+
+        onProgress?.(
+          Math.round(((i + 0.5) / totalParts) * 100),
+          `Uploading part ${i + 1} of ${totalParts} to Cloud Storage...`
+        );
+
+        const partRes = await supabase.storage.from(bucket).upload(partPath, partBlob, {
+          contentType,
+          cacheControl: '3600',
+          upsert: true,
+        });
+        if (partRes.error || !partRes.data?.path) {
+          const errAny = partRes.error as any;
+          lastErrorMsg = partRes.error?.message || 'Chunk upload failed.';
+          lastReason = classifyStorageUploadError(lastErrorMsg, errAny?.statusCode ?? errAny?.status);
+          chunkFailed = true;
+          break;
         }
+        const { data: partPub } = supabase.storage.from(bucket).getPublicUrl(partRes.data.path);
+        if (!partPub?.publicUrl) {
+          chunkFailed = true;
+          break;
+        }
+        chunkUrls.push(partPub.publicUrl);
+      }
+
+      if (!chunkFailed && chunkUrls.length === totalParts) {
+        const manifest = {
+          v: 1,
+          mime: contentType,
+          size: uploadBlob.size,
+          name: safeFileName,
+          urls: chunkUrls,
+        };
+        onProgress?.(100, 'Synced all video parts to Cloud Storage.');
+        return {
+          success: true,
+          publicUrl: `${CHUNKED_PREFIX}${JSON.stringify(manifest)}`,
+          bucket,
+        };
+      }
+    }
+
+    // Fallback for smaller files (<= 15 MB) if Supabase Storage bucket isn't enabled yet:
+    // store 1.5 MB base64 chunks in app_storage so PDFs/images/short videos still sync cross-device
+    if (uploadBlob.size <= 15 * 1024 * 1024) {
+      try {
+        const DB_CHUNK_SIZE = 1_500_000;
+        const dbTotalParts = Math.ceil(uploadBlob.size / DB_CHUNK_SIZE);
+        const keys: string[] = [];
+        for (let i = 0; i < dbTotalParts; i++) {
+          const slice = uploadBlob.slice(i * DB_CHUNK_SIZE, Math.min(uploadBlob.size, (i + 1) * DB_CHUNK_SIZE));
+          const b64 = await blobSliceToBase64(slice);
+          const chunkKey = `filechunk:${materialId}:${batchTs}:${i}`;
+          onProgress?.(
+            Math.round(((i + 1) / dbTotalParts) * 100),
+            `Saving part ${i + 1} of ${dbTotalParts} to Cloud Database...`
+          );
+          const { error: dbErr } = await supabase.from('app_storage').upsert({
+            key: chunkKey,
+            value: { b64 },
+            updated_at: new Date().toISOString(),
+          });
+          if (dbErr) {
+            throw new Error(dbErr.message);
+          }
+          keys.push(chunkKey);
+        }
+        const manifest = {
+          v: 1,
+          mime: contentType,
+          size: uploadBlob.size,
+          name: safeFileName,
+          keys,
+        };
+        onProgress?.(100, 'Synced to Cloud Database.');
+        return {
+          success: true,
+          publicUrl: `${DBCHUNKS_PREFIX}${JSON.stringify(manifest)}`,
+          bucket: 'app_storage',
+        };
+      } catch {
+        // Fall through to report the Storage bucket error clearly
       }
     }
 
@@ -799,6 +931,66 @@ export async function uploadMaterialFileToSupabaseStorage(
       error: err?.message || 'Unexpected error during cloud upload.',
       reason: classifyStorageUploadError(err?.message),
     };
+  }
+}
+
+/**
+ * Reassembles a multi-part chunked cloud file (chunked: or dbchunks:) into a single playable Blob.
+ */
+export async function resolveChunkedMaterialToBlob(manifestUrl: string): Promise<Blob | null> {
+  try {
+    const chunked = parseChunkedManifest(manifestUrl);
+    if (chunked) {
+      const blobs: Blob[] = new Array(chunked.urls.length);
+      // Fetch in batches of 3 for fast parallel download without overwhelming mobile connections
+      for (let i = 0; i < chunked.urls.length; i += 3) {
+        const batch = chunked.urls.slice(i, i + 3);
+        const fetched = await Promise.all(
+          batch.map(async (u) => {
+            const resp = await fetch(u);
+            if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+            return resp.blob();
+          })
+        );
+        fetched.forEach((b, idx) => {
+          blobs[i + idx] = b;
+        });
+      }
+      return new Blob(blobs, { type: chunked.mime || 'video/mp4' });
+    }
+
+    const dbChunks = parseDbChunksManifest(manifestUrl);
+    if (dbChunks) {
+      const { data, error } = await supabase
+        .from('app_storage')
+        .select('key, value')
+        .in('key', dbChunks.keys);
+      if (error || !Array.isArray(data) || data.length !== dbChunks.keys.length) {
+        return null;
+      }
+      const byKey = new Map<string, string>();
+      data.forEach((row: any) => {
+        if (row?.key && row?.value?.b64) {
+          byKey.set(row.key, row.value.b64);
+        }
+      });
+      const byteArrays: ArrayBuffer[] = [];
+      for (const k of dbChunks.keys) {
+        const b64 = byKey.get(k);
+        if (!b64) return null;
+        const binary = atob(b64);
+        const bytes = new Uint8Array(binary.length);
+        for (let j = 0; j < binary.length; j++) {
+          bytes[j] = binary.charCodeAt(j);
+        }
+        byteArrays.push(bytes.buffer);
+      }
+      return new Blob(byteArrays, { type: dbChunks.mime || 'application/octet-stream' });
+    }
+    return null;
+  } catch (err) {
+    console.warn('[Supabase] Failed to reassemble chunked cloud file:', err);
+    return null;
   }
 }
 
