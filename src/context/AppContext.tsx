@@ -1567,39 +1567,39 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       putStoredFile(`material:${newMat.id}`, newMat.downloadUrl).catch(console.warn);
     }
 
-    setStudyMaterials((prev) => {
-      const next = [newMat, ...prev];
-      persistMaterialsSafely(next);
-      return next;
-    });
+    const next = [newMat, ...studyMaterialsRef.current];
+    studyMaterialsRef.current = next;
+    persistMaterialsSafely(next);
+    setStudyMaterials(next);
     saveStudyMaterialToSupabase(newMat).catch(console.warn);
     syncMaterialBlobToCloudInBackground(newMat);
   };
 
   const updateStudyMaterial = (id: string, updates: Partial<StudyMaterial>) => {
-    let resolvedUpdatedItem: StudyMaterial | undefined;
-    setStudyMaterials((prev) => {
-      const next = prev.map((m) => (m.id === id ? { ...m, ...updates } : m));
-      resolvedUpdatedItem = next.find((m) => m.id === id);
-      if (resolvedUpdatedItem?.downloadUrl?.startsWith('blob:')) {
-        const transientBlob = getTransientBlob(resolvedUpdatedItem.downloadUrl);
-        if (transientBlob) {
-          putStoredFile(`material:${id}`, transientBlob, resolvedUpdatedItem.downloadUrl).catch(
-            console.warn
-          );
-        }
-      } else if (resolvedUpdatedItem?.downloadUrl?.startsWith('data:')) {
-        putStoredFile(`material:${id}`, resolvedUpdatedItem.downloadUrl).catch(console.warn);
+    const prevList = studyMaterialsRef.current;
+    const next = prevList.map((m) => (m.id === id ? { ...m, ...updates } : m));
+    const resolvedUpdatedItem = next.find((m) => m.id === id);
+
+    if (resolvedUpdatedItem?.downloadUrl?.startsWith('blob:')) {
+      const transientBlob = getTransientBlob(resolvedUpdatedItem.downloadUrl);
+      if (transientBlob) {
+        putStoredFile(`material:${id}`, transientBlob, resolvedUpdatedItem.downloadUrl).catch(
+          console.warn
+        );
       }
-      persistMaterialsSafely(next);
-      return next;
-    });
+    } else if (resolvedUpdatedItem?.downloadUrl?.startsWith('data:')) {
+      putStoredFile(`material:${id}`, resolvedUpdatedItem.downloadUrl).catch(console.warn);
+    }
+
+    studyMaterialsRef.current = next;
+    persistMaterialsSafely(next);
+    setStudyMaterials(next);
 
     if (resolvedUpdatedItem) {
       if (resolvedUpdatedItem.downloadUrl === IDB_MARKER) {
         getStoredFile(`material:${resolvedUpdatedItem.id}`, isVideoMaterial(resolvedUpdatedItem))
           .then((url) =>
-            saveStudyMaterialToSupabase({ ...resolvedUpdatedItem!, downloadUrl: url || undefined })
+            saveStudyMaterialToSupabase({ ...resolvedUpdatedItem, downloadUrl: url || undefined })
           )
           .catch(console.warn);
       } else {

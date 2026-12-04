@@ -359,9 +359,9 @@ CREATE POLICY "Allow Admin Only Storage" ON public.app_storage FOR ALL USING (au
 -- SUPABASE STORAGE BUCKET FOR STUDY MATERIALS & VIDEO LECTURES
 -- Enables cross-device cloud playback for uploaded PDFs, docs, images & videos
 -- ===============================================================
-INSERT INTO storage.buckets (id, name, public)
-VALUES ('study-materials', 'study-materials', true)
-ON CONFLICT (id) DO UPDATE SET public = true;
+INSERT INTO storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+VALUES ('study-materials', 'study-materials', true, NULL, NULL)
+ON CONFLICT (id) DO UPDATE SET public = true, file_size_limit = NULL, allowed_mime_types = NULL;
 
 DROP POLICY IF EXISTS "Public Read Study Materials Bucket" ON storage.objects;
 DROP POLICY IF EXISTS "Allow Upload Study Materials Bucket" ON storage.objects;
@@ -369,28 +369,29 @@ DROP POLICY IF EXISTS "Allow Update Study Materials Bucket" ON storage.objects;
 DROP POLICY IF EXISTS "Allow Delete Study Materials Bucket" ON storage.objects;
 
 CREATE POLICY "Public Read Study Materials Bucket"
-ON storage.objects FOR SELECT
+ON storage.objects FOR SELECT TO public
 USING (bucket_id = 'study-materials');
 
 CREATE POLICY "Allow Upload Study Materials Bucket"
-ON storage.objects FOR INSERT
+ON storage.objects FOR INSERT TO public
 WITH CHECK (bucket_id = 'study-materials');
 
 CREATE POLICY "Allow Update Study Materials Bucket"
-ON storage.objects FOR UPDATE
-USING (bucket_id = 'study-materials');
+ON storage.objects FOR UPDATE TO public
+USING (bucket_id = 'study-materials')
+WITH CHECK (bucket_id = 'study-materials');
 
 CREATE POLICY "Allow Delete Study Materials Bucket"
-ON storage.objects FOR DELETE
+ON storage.objects FOR DELETE TO public
 USING (bucket_id = 'study-materials');
 `;
 
 export const SUPABASE_STORAGE_BUCKET = 'study-materials';
 
 export const SUPABASE_STORAGE_SQL = `-- Run in Supabase Dashboard -> SQL Editor to enable Cloud Storage uploads for PDFs & Videos
-INSERT INTO storage.buckets (id, name, public)
-VALUES ('study-materials', 'study-materials', true)
-ON CONFLICT (id) DO UPDATE SET public = true;
+INSERT INTO storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+VALUES ('study-materials', 'study-materials', true, NULL, NULL)
+ON CONFLICT (id) DO UPDATE SET public = true, file_size_limit = NULL, allowed_mime_types = NULL;
 
 DROP POLICY IF EXISTS "Public Read Study Materials Bucket" ON storage.objects;
 DROP POLICY IF EXISTS "Allow Upload Study Materials Bucket" ON storage.objects;
@@ -398,14 +399,15 @@ DROP POLICY IF EXISTS "Allow Update Study Materials Bucket" ON storage.objects;
 DROP POLICY IF EXISTS "Allow Delete Study Materials Bucket" ON storage.objects;
 
 CREATE POLICY "Public Read Study Materials Bucket"
-ON storage.objects FOR SELECT USING (bucket_id = 'study-materials');
+ON storage.objects FOR SELECT TO public USING (bucket_id = 'study-materials');
 
 CREATE POLICY "Allow Upload Study Materials Bucket"
-ON storage.objects FOR INSERT WITH CHECK (bucket_id = 'study-materials');
+ON storage.objects FOR INSERT TO public WITH CHECK (bucket_id = 'study-materials');
 
 CREATE POLICY "Allow Update Study Materials Bucket"
-ON storage.objects FOR UPDATE USING (bucket_id = 'study-materials');
+ON storage.objects FOR UPDATE TO public USING (bucket_id = 'study-materials') WITH CHECK (bucket_id = 'study-materials');
 
 CREATE POLICY "Allow Delete Study Materials Bucket"
-ON storage.objects FOR DELETE USING (bucket_id = 'study-materials');`;
+ON storage.objects FOR DELETE TO public USING (bucket_id = 'study-materials');`;
+
 

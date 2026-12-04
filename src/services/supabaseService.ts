@@ -701,44 +701,84 @@ export interface SupabaseStorageStatus {
  * exists and is accessible for reading/uploading study files and lecture videos.
  */
 export async function checkSupabaseStorageStatus(): Promise<SupabaseStorageStatus> {
-  const buckets = [SUPABASE_STORAGE_BUCKET, 'materials', 'videos', 'public', 'uploads'];
+  const buckets: string[] = [SUPABASE_STORAGE_BUCKET];
+  try {
+    const { data: listed } = await supabase.storage.listBuckets();
+    if (Array.isArray(listed)) {
+      for (const b of listed) {
+        if (b?.id && !buckets.includes(b.id)) {
+          buckets.push(b.id);
+        }
+      }
+    }
+  } catch {
+    // listBuckets may not be permitted for anon; probe primary bucket directly
+  }
+
   let sawPolicyDenied = false;
+  let lastMsg = '';
 
   for (const bucket of buckets) {
     try {
-      const { error } = await supabase.storage.from(bucket).list('', { limit: 1 });
-      if (!error) {
+      // First check read/list capability
+      const listRes = await supabase.storage.from(bucket).list('', { limit: 1 });
+      if (listRes.error) {
+        const errAny = listRes.error as any;
+        const reason = classifyStorageUploadError(
+          listRes.error.message,
+          errAny?.statusCode ?? errAny?.status
+        );
+        lastMsg = listRes.error.message || lastMsg;
+        if (reason === 'policy_denied') {
+          sawPolicyDenied = true;
+          continue;
+        }
+        if (reason === 'bucket_missing' && bucket === SUPABASE_STORAGE_BUCKET) {
+          const createRes = await supabase.storage.createBucket(SUPABASE_STORAGE_BUCKET, {
+            public: true,
+          });
+          if (createRes.error) {
+            const cErrAny = createRes.error as any;
+            lastMsg = createRes.error.message || lastMsg;
+            if (
+              classifyStorageUploadError(
+                createRes.error.message,
+                cErrAny?.statusCode ?? cErrAny?.status
+              ) === 'policy_denied'
+            ) {
+              sawPolicyDenied = true;
+            }
+            continue;
+          }
+        } else {
+          continue;
+        }
+      }
+
+      // Bucket is readable; also test actual INSERT permission with a tiny 1-byte probe
+      const probePath = `__storage_probe__/${Date.now()}-${Math.random().toString(36).slice(2, 7)}.txt`;
+      const probeBlob = new Blob(['ok'], { type: 'text/plain' });
+      const uploadRes = await supabase.storage.from(bucket).upload(probePath, probeBlob, {
+        contentType: 'text/plain',
+        upsert: false,
+      });
+      if (!uploadRes.error) {
+        await supabase.storage.from(bucket).remove([probePath]).catch(() => {});
         return {
           ready: true,
           bucket,
-          message: `Cloud Storage bucket "${bucket}" is ready.`,
+          message: `Cloud Storage bucket "${bucket}" is ready for uploads.`,
         };
       }
-      const errAny = error as any;
-      const reason = classifyStorageUploadError(error.message, errAny?.statusCode ?? errAny?.status);
-      if (reason === 'policy_denied') {
+
+      const upErr = uploadRes.error as any;
+      const upReason = classifyStorageUploadError(upErr?.message, upErr?.statusCode ?? upErr?.status);
+      lastMsg = upErr?.message || lastMsg;
+      if (upReason === 'policy_denied') {
         sawPolicyDenied = true;
-      } else if (reason === 'bucket_missing' && bucket === SUPABASE_STORAGE_BUCKET) {
-        const createRes = await supabase.storage.createBucket(SUPABASE_STORAGE_BUCKET, {
-          public: true,
-        });
-        if (!createRes.error) {
-          return {
-            ready: true,
-            bucket: SUPABASE_STORAGE_BUCKET,
-            message: `Cloud Storage bucket "${SUPABASE_STORAGE_BUCKET}" created and ready.`,
-          };
-        }
-        const cErrAny = createRes.error as any;
-        if (
-          classifyStorageUploadError(createRes.error.message, cErrAny?.statusCode ?? cErrAny?.status) ===
-          'policy_denied'
-        ) {
-          sawPolicyDenied = true;
-        }
       }
-    } catch {
-      // continue probing candidates
+    } catch (e: any) {
+      lastMsg = e?.message || lastMsg;
     }
   }
 
@@ -746,7 +786,7 @@ export async function checkSupabaseStorageStatus(): Promise<SupabaseStorageStatu
     ready: false,
     reason: sawPolicyDenied ? 'policy_denied' : 'bucket_missing',
     message: sawPolicyDenied
-      ? `Storage policies for "${SUPABASE_STORAGE_BUCKET}" need to be enabled via Supabase SQL Editor.`
+      ? `Upload permission (RLS policy) on "${SUPABASE_STORAGE_BUCKET}" is not enabled yet${lastMsg ? ` (${lastMsg})` : ''}. Run the Cloud Bucket SQL in Supabase SQL Editor.`
       : `Storage bucket "${SUPABASE_STORAGE_BUCKET}" is not created yet in your Supabase project.`,
   };
 }
@@ -807,7 +847,7 @@ export async function uploadMaterialFileToSupabaseStorage(
       }
     }
 
-    const candidateBuckets = [SUPABASE_STORAGE_BUCKET, 'materials', 'videos', 'public', 'uploads'];
+    const candidateBuckets: string[] = [SUPABASE_STORAGE_BUCKET];
     try {
       const { data: listed } = await supabase.storage.listBuckets();
       if (Array.isArray(listed)) {
@@ -818,7 +858,7 @@ export async function uploadMaterialFileToSupabaseStorage(
         }
       }
     } catch {
-      // listBuckets often requires elevated permissions; fall back to probing candidateBuckets
+      // listBuckets often requires elevated permissions; fall back to primary bucket
     }
 
     const SINGLE_UPLOAD_LIMIT = 25 * 1024 * 1024;
@@ -829,11 +869,11 @@ export async function uploadMaterialFileToSupabaseStorage(
     let lastErrorMsg = 'Cloud storage bucket is not configured.';
     let lastReason: StorageUploadResult['reason'] = 'bucket_missing';
     const recordBucketError = (msg: string, reason: StorageUploadResult['reason']) => {
-      // Preserve specific policy/size errors from the primary bucket instead of letting missing fallback buckets mask them
       if (
         lastReason === 'bucket_missing' ||
         reason === 'policy_denied' ||
-        reason === 'file_too_large'
+        reason === 'file_too_large' ||
+        reason === 'network'
       ) {
         lastErrorMsg = msg || lastErrorMsg;
         lastReason = reason;
@@ -851,7 +891,7 @@ export async function uploadMaterialFileToSupabaseStorage(
         const res = await supabase.storage.from(bucket).upload(path, partBlob, {
           contentType,
           cacheControl: '3600',
-          upsert: true,
+          upsert: false,
         });
         if (!res.error && res.data?.path) {
           return { path: res.data.path };
