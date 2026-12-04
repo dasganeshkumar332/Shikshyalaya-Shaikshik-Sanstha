@@ -111,7 +111,17 @@ import {
   MockExamShiftConfig,
   BatchTeacherAssignment,
   AdminAccount,
+  AdminPermissions,
 } from '../types';
+import { AdminPermissionsEditor } from '../components/admin/AdminPermissionsEditor';
+import {
+  ADMIN_PERMISSION_DEFINITIONS,
+  DEFAULT_NEW_ADMIN_PERMISSIONS,
+  countEnabledPermissions,
+  resolveAdminAccountPermissions,
+  resolveUserAdminPermissions,
+  summarizeAccountPermissions,
+} from '../utils/adminPermissions';
 
 export const AdminDashboardPage: React.FC = () => {
   const {
@@ -198,9 +208,79 @@ export const AdminDashboardPage: React.FC = () => {
     updateAdminAccount,
     deleteAdminAccount,
     refreshAdminAccounts,
+    hasAdminPermission,
   } = useApp();
 
   const [searchParams] = useSearchParams();
+
+  // Granular admin permissions for current session
+  const isRootSuperAdmin = Boolean(
+    currentUser && currentUser.role === 'admin' && (currentUser.id === 'admin-1' || currentUser.isRootAdmin)
+  );
+  const resolvedCurrentPerms = resolveUserAdminPermissions(currentUser);
+  const { enabled: activePermCount, total: totalPermCount, isFullAccess: hasFullAccess } =
+    countEnabledPermissions(resolvedCurrentPerms);
+
+  const canViewInquiries = hasAdminPermission('manageInquiries');
+  const canViewRegisteredStudents = hasAdminPermission('manageRegisteredStudents');
+  const canViewBatches = hasAdminPermission('manageBatches');
+  const canViewMaterials = hasAdminPermission('manageMaterials');
+  const canViewMockTests = hasAdminPermission('manageMockTests');
+  const canViewNotices = hasAdminPermission('manageNotices');
+  const canViewCourses = hasAdminPermission('manageCourses');
+  const canViewTeachers = hasAdminPermission('manageTeachers');
+  const canViewSettings = hasAdminPermission('manageSettings');
+  const canViewDatabase = hasAdminPermission('manageDatabase');
+  const canManageAdmins = hasAdminPermission('manageAdmins');
+  const canCreateAndEdit = hasAdminPermission('canCreateAndEdit');
+  const canDeleteRecords = hasAdminPermission('canDelete');
+  const canExportCsv = hasAdminPermission('canExportData');
+
+  const isTabPermitted = useCallback(
+    (tabId: string): boolean => {
+      switch (tabId) {
+        case 'overview':
+          return true;
+        case 'admins':
+          return canManageAdmins;
+        case 'inquiries':
+          return canViewInquiries;
+        case 'registered-students':
+          return canViewRegisteredStudents;
+        case 'courses':
+          return canViewCourses;
+        case 'groups':
+          return canViewBatches;
+        case 'mock-tests':
+          return canViewMockTests;
+        case 'teachers':
+          return canViewTeachers;
+        case 'notices':
+          return canViewNotices;
+        case 'materials':
+          return canViewMaterials;
+        case 'settings':
+          return canViewSettings;
+        case 'database':
+          return canViewDatabase;
+        default:
+          return true;
+      }
+    },
+    [
+      canManageAdmins,
+      canViewInquiries,
+      canViewRegisteredStudents,
+      canViewCourses,
+      canViewBatches,
+      canViewMockTests,
+      canViewTeachers,
+      canViewNotices,
+      canViewMaterials,
+      canViewSettings,
+      canViewDatabase,
+    ]
+  );
 
   // Admin authentication state
   const [adminIdentifier, setAdminIdentifier] = useState('');
@@ -223,6 +303,9 @@ export const AdminDashboardPage: React.FC = () => {
   const [adminFormDesignation, setAdminFormDesignation] = useState('');
   const [adminFormPassword, setAdminFormPassword] = useState('');
   const [adminFormActive, setAdminFormActive] = useState(true);
+  const [adminFormPermissions, setAdminFormPermissions] = useState<AdminPermissions>({
+    ...DEFAULT_NEW_ADMIN_PERMISSIONS,
+  });
   const [showAdminModalPassword, setShowAdminModalPassword] = useState(false);
   const [isSavingAdmin, setIsSavingAdmin] = useState(false);
   const [adminFormError, setAdminFormError] = useState<string | null>(null);
@@ -234,6 +317,12 @@ export const AdminDashboardPage: React.FC = () => {
   const [activeTab, setActiveTab] = useState<
     'overview' | 'inquiries' | 'registered-students' | 'courses' | 'groups' | 'mock-tests' | 'teachers' | 'notices' | 'materials' | 'admins' | 'settings' | 'database'
   >('overview');
+
+  useEffect(() => {
+    if (currentUser?.role === 'admin' && activeTab !== 'overview' && !isTabPermitted(activeTab)) {
+      setActiveTab('overview');
+    }
+  }, [currentUser?.role, activeTab, isTabPermitted]);
   const [dateSortOrder, setDateSortOrder] = useState<DateSortOrder>('desc');
 
   const [confirmAction, setConfirmAction] = useState<{
@@ -436,8 +525,10 @@ export const AdminDashboardPage: React.FC = () => {
     const tabParam = (searchParams.get('tab') || '').toLowerCase();
     if (!tabParam) return;
     if (tabParam === 'applications' || tabParam === 'inquiries') {
-      setInquiryStatusFilter('ALL');
-      setActiveTab('inquiries');
+      if (isTabPermitted('inquiries')) {
+        setInquiryStatusFilter('ALL');
+        setActiveTab('inquiries');
+      }
     } else if (
       [
         'overview',
@@ -453,22 +544,25 @@ export const AdminDashboardPage: React.FC = () => {
         'database',
       ].includes(tabParam)
     ) {
-      setActiveTab(tabParam as any);
-      if (tabParam === 'admins' && searchParams.get('action') === 'add') {
-        setEditingAdmin(null);
-        setAdminFormName('');
-        setAdminFormUsername('');
-        setAdminFormEmail('');
-        setAdminFormPhone('');
-        setAdminFormDesignation('Co-Administrator');
-        setAdminFormPassword('');
-        setAdminFormActive(true);
-        setShowAdminModalPassword(false);
-        setAdminFormError(null);
-        setIsAdminModalOpen(true);
+      if (isTabPermitted(tabParam)) {
+        setActiveTab(tabParam as any);
+        if (tabParam === 'admins' && searchParams.get('action') === 'add' && canManageAdmins) {
+          setEditingAdmin(null);
+          setAdminFormName('');
+          setAdminFormUsername('');
+          setAdminFormEmail('');
+          setAdminFormPhone('');
+          setAdminFormDesignation('Co-Administrator');
+          setAdminFormPassword('');
+          setAdminFormActive(true);
+          setAdminFormPermissions({ ...DEFAULT_NEW_ADMIN_PERMISSIONS });
+          setShowAdminModalPassword(false);
+          setAdminFormError(null);
+          setIsAdminModalOpen(true);
+        }
       }
     }
-  }, [searchParams]);
+  }, [searchParams, isTabPermitted, canManageAdmins]);
 
   // Auto-sync student application forms when Admin opens Overview/Applications or focuses window
   useEffect(() => {
@@ -645,7 +739,9 @@ export const AdminDashboardPage: React.FC = () => {
             </option>
           );
         })}
-        <option value="__create_new__">+ Create &amp; Assign New Batch...</option>
+        {canCreateAndEdit && (
+          <option value="__create_new__">+ Create &amp; Assign New Batch...</option>
+        )}
       </>
     );
   };
@@ -785,7 +881,13 @@ export const AdminDashboardPage: React.FC = () => {
   const [shiftNotesInput, setShiftNotesInput] = useState('');
   const [shiftToast, setShiftToast] = useState<string | null>(null);
 
+  const canEditShifts =
+    canCreateAndEdit && (canViewSettings || canViewMockTests || canViewRegisteredStudents);
+  const canDeleteShifts =
+    canDeleteRecords && (canViewSettings || canViewMockTests || canViewRegisteredStudents);
+
   const handleOpenAddShift = () => {
+    if (!canEditShifts) return;
     setEditingShift(null);
     setShiftNameInput('');
     setShiftTimeSlotInput('06:30 AM – 09:30 AM');
@@ -798,6 +900,7 @@ export const AdminDashboardPage: React.FC = () => {
   };
 
   const handleOpenEditShift = (shift: MockExamShiftConfig) => {
+    if (!canEditShifts) return;
     setEditingShift(shift);
     setShiftNameInput(shift.shiftName);
     setShiftTimeSlotInput(shift.timeSlot);
@@ -811,8 +914,10 @@ export const AdminDashboardPage: React.FC = () => {
 
   const handleSaveShift = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canEditShifts) return;
     if (!shiftNameInput.trim() || !shiftTimeSlotInput.trim()) {
-      alert('Please provide shift name and time slot.');
+      setShiftToast('Please provide both shift name and time slot.');
+      setTimeout(() => setShiftToast(null), 3500);
       return;
     }
     const currentShifts = settings.mockExamShifts || [];
@@ -852,16 +957,23 @@ export const AdminDashboardPage: React.FC = () => {
   };
 
   const handleDeleteShift = (shiftId: string, shiftName: string) => {
-    if (confirm(`Delete exam shift "${shiftName}"?`)) {
-      const currentShifts = settings.mockExamShifts || [];
-      const updated = currentShifts.filter((s) => s.id !== shiftId);
-      updateSettings({ mockExamShifts: updated });
-      setShiftToast(`Shift "${shiftName}" deleted.`);
-      setTimeout(() => setShiftToast(null), 3000);
-    }
+    if (!canDeleteShifts) return;
+    setConfirmAction({
+      title: 'Delete Exam Shift',
+      message: `Delete exam shift "${shiftName}"?`,
+      confirmLabel: 'Delete Shift',
+      onConfirm: () => {
+        const currentShifts = settings.mockExamShifts || [];
+        const updated = currentShifts.filter((s) => s.id !== shiftId);
+        updateSettings({ mockExamShifts: updated });
+        setShiftToast(`Shift "${shiftName}" deleted.`);
+        setTimeout(() => setShiftToast(null), 3000);
+      },
+    });
   };
 
   const handleToggleShiftStatus = (shiftId: string) => {
+    if (!canEditShifts) return;
     const currentShifts = settings.mockExamShifts || [];
     const updated = currentShifts.map((s) => (s.id === shiftId ? { ...s, isActive: !s.isActive } : s));
     updateSettings({ mockExamShifts: updated });
@@ -1154,6 +1266,7 @@ export const AdminDashboardPage: React.FC = () => {
   };
 
   const openAddAdminModalDirect = () => {
+    if (!canManageAdmins) return;
     setActiveTab('admins');
     setEditingAdmin(null);
     setAdminFormName('');
@@ -1163,6 +1276,7 @@ export const AdminDashboardPage: React.FC = () => {
     setAdminFormDesignation('Co-Administrator');
     setAdminFormPassword('');
     setAdminFormActive(true);
+    setAdminFormPermissions({ ...DEFAULT_NEW_ADMIN_PERMISSIONS });
     setShowAdminModalPassword(false);
     setAdminFormError(null);
     setIsAdminModalOpen(true);
@@ -1171,10 +1285,21 @@ export const AdminDashboardPage: React.FC = () => {
   // Handle Save Settings
   const handleSaveSettings = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canViewSettings || !canCreateAndEdit) return;
     updateSettings(tempSettings);
     setSettingsSavedMessage(true);
     setTimeout(() => setSettingsSavedMessage(false), 3000);
   };
+
+  const renderReadOnlyBanner = (sectionLabel: string) =>
+    !canCreateAndEdit ? (
+      <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200 text-amber-950 text-xs flex items-center gap-2">
+        <Lock className="w-4 h-4 text-amber-700 shrink-0" />
+        <span>
+          <strong>View-Only Access:</strong> You can view <strong>{sectionLabel}</strong>, while creating, uploading, editing, and deleting are disabled for your admin account.
+        </span>
+      </div>
+    ) : null;
 
   return (
     <div className="py-8 max-w-7xl mx-auto px-4 sm:px-6 space-y-8">
@@ -1185,37 +1310,46 @@ export const AdminDashboardPage: React.FC = () => {
             <Shield className="w-6 h-6" />
           </div>
           <div>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
               <h1 className="text-xl font-bold">Admin Management Control Center</h1>
               <span className="text-[10px] uppercase font-bold px-2 py-0.5 rounded bg-amber-400 text-slate-950">
-                Live Admin Mode
+                {isRootSuperAdmin ? 'Root Super Admin' : hasFullAccess ? 'Full Admin Access' : 'Scoped Admin Access'}
               </span>
             </div>
             <p className="text-xs text-blue-200 mt-0.5">
               Institute: <strong>{settings.instituteName}</strong> ({settings.instituteDevanagariName})
             </p>
             <p className="text-[11px] text-amber-200/90 mt-0.5">
-              Signed in as: <strong>{currentUser.name}</strong> ({currentUser.email}) • Full Upload, Edit &amp; Delete Access
+              Signed in as: <strong>{currentUser.name}</strong> ({currentUser.email}) •{' '}
+              {isRootSuperAdmin
+                ? 'Full Upload, Edit & Delete Access'
+                : hasFullAccess
+                ? `Full Access (${totalPermCount}/${totalPermCount} permissions)`
+                : `${activePermCount} of ${totalPermCount} permissions enabled${!canCreateAndEdit ? ' • View-Only' : ''}`}
             </p>
           </div>
         </div>
 
         <div className="flex items-center gap-2.5 flex-wrap">
-          <button
-            type="button"
-            onClick={openAddAdminModalDirect}
-            className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold text-slate-950 bg-amber-400 hover:bg-amber-300 transition-colors shadow-sm cursor-pointer"
-          >
-            <UserPlus className="w-3.5 h-3.5" />
-            <span>Add Admin</span>
-          </button>
-          <button
-            onClick={() => exportInquiriesCSV()}
-            className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold text-white bg-blue-700 hover:bg-blue-600 transition-colors shadow-sm cursor-pointer"
-          >
-            <Download className="w-3.5 h-3.5 text-amber-300" />
-            <span>Export CSV</span>
-          </button>
+          {canManageAdmins && (
+            <button
+              type="button"
+              onClick={openAddAdminModalDirect}
+              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold text-slate-950 bg-amber-400 hover:bg-amber-300 transition-colors shadow-sm cursor-pointer"
+            >
+              <UserPlus className="w-3.5 h-3.5" />
+              <span>Add Admin</span>
+            </button>
+          )}
+          {canViewInquiries && canExportCsv && (
+            <button
+              onClick={() => exportInquiriesCSV()}
+              className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold text-white bg-blue-700 hover:bg-blue-600 transition-colors shadow-sm cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5 text-amber-300" />
+              <span>Export CSV</span>
+            </button>
+          )}
           <button
             onClick={() => logout()}
             className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold text-slate-300 hover:text-white bg-white/10 hover:bg-white/20 transition-colors cursor-pointer"
@@ -1245,29 +1379,73 @@ export const AdminDashboardPage: React.FC = () => {
           { id: 'materials', label: `Study Materials (${studyMaterials.length})`, icon: FileText },
           { id: 'settings', label: 'Website Settings', icon: Settings },
           { id: 'database', label: 'Supabase Database', icon: Database },
-        ].map((tab) => {
-          const Icon = tab.icon;
-          const isActive = activeTab === tab.id;
-          return (
-            <button
-              key={tab.id}
-              onClick={() => setActiveTab(tab.id as any)}
-              className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold whitespace-nowrap transition-all ${
-                isActive
-                  ? 'bg-[#12315A] text-white shadow-md'
-                  : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-50'
-              }`}
-            >
-              <Icon className="w-4 h-4" />
-              <span>{tab.label}</span>
-            </button>
-          );
-        })}
+        ]
+          .filter((tab) => isTabPermitted(tab.id))
+          .map((tab) => {
+            const Icon = tab.icon;
+            const isActive = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                onClick={() => setActiveTab(tab.id as any)}
+                className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold whitespace-nowrap transition-all ${
+                  isActive
+                    ? 'bg-[#12315A] text-white shadow-md'
+                    : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-50'
+                }`}
+              >
+                <Icon className="w-4 h-4" />
+                <span>{tab.label}</span>
+              </button>
+            );
+          })}
       </div>
 
       {/* TAB 1: OVERVIEW & LIVE STATISTICS */}
       {activeTab === 'overview' && (
         <div className="space-y-8 animate-fadeIn">
+          {/* Permission Summary Banner for Scoped Co-Admins */}
+          {!isRootSuperAdmin && (
+            <div className="bg-white p-5 rounded-3xl border border-blue-200 shadow-xs space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <ShieldCheck className="w-5 h-5 text-blue-700 shrink-0" />
+                  <div>
+                    <h3 className="text-sm font-bold text-[#12315A]">
+                      Your Admin Access &amp; Permissions ({activePermCount} of {totalPermCount} enabled)
+                    </h3>
+                    <p className="text-[11px] text-slate-500">
+                      Assigned by the Primary Super Admin. Only permitted sections and actions are available.
+                    </p>
+                  </div>
+                </div>
+                {!canCreateAndEdit && (
+                  <span className="px-2.5 py-1 rounded-lg bg-amber-100 text-amber-900 text-[11px] font-bold self-start sm:self-center">
+                    View-Only Mode
+                  </span>
+                )}
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {ADMIN_PERMISSION_DEFINITIONS.map((def) => {
+                  const allowed = Boolean(resolvedCurrentPerms[def.key]);
+                  return (
+                    <span
+                      key={def.key}
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold border ${
+                        allowed
+                          ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                          : 'bg-slate-50 text-slate-400 border-slate-200 line-through'
+                      }`}
+                    >
+                      {allowed ? <Check className="w-3 h-3 text-emerald-600" /> : <Lock className="w-3 h-3 text-slate-400" />}
+                      <span>{def.shortLabel}</span>
+                    </span>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           {/* Live Metric Cards */}
           <div className="grid grid-cols-2 sm:grid-cols-5 lg:grid-cols-10 gap-2.5">
             <div className="bg-white p-3.5 rounded-2xl border border-slate-200 shadow-2xs space-y-1">
@@ -1282,65 +1460,71 @@ export const AdminDashboardPage: React.FC = () => {
               <span className="text-[10px] text-blue-600 font-semibold">Teachers</span>
             </div>
 
-            <div
-              onClick={() => {
-                setInquiryStatusFilter('ALL');
-                setInquirySearch('');
-                setActiveTab('inquiries');
-              }}
-              className="bg-white p-3.5 rounded-2xl border-2 border-amber-400 bg-amber-50/40 shadow-sm space-y-1 cursor-pointer hover:bg-amber-50 transition-colors"
-            >
-              <span className="text-[10px] font-bold uppercase tracking-wider text-amber-900">Applications</span>
-              <p className="text-xl font-black text-amber-600">{inquiries.length}</p>
-              <span className="text-[10px] text-amber-800 font-bold underline">
-                {stats.newInquiries} New &rarr;
-              </span>
-            </div>
+            {canViewInquiries && (
+              <>
+                <div
+                  onClick={() => {
+                    setInquiryStatusFilter('ALL');
+                    setInquirySearch('');
+                    setActiveTab('inquiries');
+                  }}
+                  className="bg-white p-3.5 rounded-2xl border-2 border-amber-400 bg-amber-50/40 shadow-sm space-y-1 cursor-pointer hover:bg-amber-50 transition-colors"
+                >
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-amber-900">Applications</span>
+                  <p className="text-xl font-black text-amber-600">{inquiries.length}</p>
+                  <span className="text-[10px] text-amber-800 font-bold underline">
+                    {stats.newInquiries} New &rarr;
+                  </span>
+                </div>
 
-            <div
-              onClick={() => setActiveTab('registered-students')}
-              className="bg-white p-3.5 rounded-2xl border-2 border-blue-600 shadow-sm space-y-1 cursor-pointer hover:bg-blue-50/50 transition-colors"
-            >
-              <div className="flex items-center justify-between">
-                <span className="text-[10px] font-bold uppercase tracking-wider text-blue-900">Mock Students</span>
-                <UserCheck className="w-3.5 h-3.5 text-blue-600" />
+                <div
+                  onClick={() => {
+                    setInquiryStatusFilter('Needs Verification');
+                    setActiveTab('inquiries');
+                  }}
+                  className="bg-white p-3.5 rounded-2xl border-2 border-amber-500 shadow-sm space-y-1 cursor-pointer hover:bg-amber-50/50 transition-colors"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-amber-900">Payment Proofs</span>
+                    <span className="w-2 h-2 rounded-full bg-amber-500 animate-pulse" />
+                  </div>
+                  <p className="text-xl font-black text-amber-700">{stats.pendingPayments}</p>
+                  <span className="text-[10px] text-amber-800 font-bold underline">Review & Verify &rarr;</span>
+                </div>
+
+                <div
+                  onClick={() => {
+                    setInquiryStatusFilter('Verified & Enrolled');
+                    setActiveTab('inquiries');
+                  }}
+                  className="bg-white p-3.5 rounded-2xl border-2 border-emerald-500 shadow-sm space-y-1 cursor-pointer hover:bg-emerald-50/50 transition-colors"
+                >
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-900">Enrolled</span>
+                  <p className="text-xl font-black text-emerald-700">{stats.verifiedStudents}</p>
+                  <span className="text-[10px] text-emerald-700 font-bold">Verified & Active</span>
+                </div>
+
+                <div className="bg-white p-3.5 rounded-2xl border border-slate-200 shadow-2xs space-y-1">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Follow-ups</span>
+                  <p className="text-xl font-black text-indigo-600">{stats.pendingFollowups}</p>
+                  <span className="text-[10px] text-indigo-600 font-semibold">Scheduled</span>
+                </div>
+              </>
+            )}
+
+            {canViewRegisteredStudents && (
+              <div
+                onClick={() => setActiveTab('registered-students')}
+                className="bg-white p-3.5 rounded-2xl border-2 border-blue-600 shadow-sm space-y-1 cursor-pointer hover:bg-blue-50/50 transition-colors"
+              >
+                <div className="flex items-center justify-between">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-blue-900">Mock Students</span>
+                  <UserCheck className="w-3.5 h-3.5 text-blue-600" />
+                </div>
+                <p className="text-xl font-black text-blue-700">{mockTestRegistrations.length}</p>
+                <span className="text-[10px] text-blue-800 font-bold underline">Registered List &rarr;</span>
               </div>
-              <p className="text-xl font-black text-blue-700">{mockTestRegistrations.length}</p>
-              <span className="text-[10px] text-blue-800 font-bold underline">Registered List &rarr;</span>
-            </div>
-
-            <div
-              onClick={() => {
-                setInquiryStatusFilter('Needs Verification');
-                setActiveTab('inquiries');
-              }}
-              className="bg-white p-3.5 rounded-2xl border-2 border-amber-500 shadow-sm space-y-1 cursor-pointer hover:bg-amber-50/50 transition-colors"
-            >
-              <div className="flex items-center justify-between">
-                <span className="text-[10px] font-bold uppercase tracking-wider text-amber-900">Payment Proofs</span>
-                <span className="w-2 h-2 rounded-full bg-amber-500 animate-pulse" />
-              </div>
-              <p className="text-xl font-black text-amber-700">{stats.pendingPayments}</p>
-              <span className="text-[10px] text-amber-800 font-bold underline">Review & Verify &rarr;</span>
-            </div>
-
-            <div
-              onClick={() => {
-                setInquiryStatusFilter('Verified & Enrolled');
-                setActiveTab('inquiries');
-              }}
-              className="bg-white p-3.5 rounded-2xl border-2 border-emerald-500 shadow-sm space-y-1 cursor-pointer hover:bg-emerald-50/50 transition-colors"
-            >
-              <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-900">Enrolled</span>
-              <p className="text-xl font-black text-emerald-700">{stats.verifiedStudents}</p>
-              <span className="text-[10px] text-emerald-700 font-bold">Verified & Active</span>
-            </div>
-
-            <div className="bg-white p-3.5 rounded-2xl border border-slate-200 shadow-2xs space-y-1">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Follow-ups</span>
-              <p className="text-xl font-black text-indigo-600">{stats.pendingFollowups}</p>
-              <span className="text-[10px] text-indigo-600 font-semibold">Scheduled</span>
-            </div>
+            )}
 
             <div className="bg-white p-3.5 rounded-2xl border border-slate-200 shadow-2xs space-y-1">
               <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Notices</span>
@@ -1354,38 +1538,165 @@ export const AdminDashboardPage: React.FC = () => {
               <span className="text-[10px] text-purple-600 font-semibold">Notes & Sets</span>
             </div>
 
-            <div
-              onClick={() => setActiveTab('admins')}
-              className="bg-white p-3.5 rounded-2xl border-2 border-[#12315A]/25 shadow-2xs space-y-1 cursor-pointer hover:border-[#12315A] transition-colors"
-            >
-              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Admins</span>
-              <p className="text-xl font-black text-[#12315A]">{adminAccounts.length + 1}</p>
-              <span className="text-[10px] text-blue-700 font-bold underline">+ Add Admin &rarr;</span>
-            </div>
+            {canManageAdmins && (
+              <div
+                onClick={() => setActiveTab('admins')}
+                className="bg-white p-3.5 rounded-2xl border-2 border-[#12315A]/25 shadow-2xs space-y-1 cursor-pointer hover:border-[#12315A] transition-colors"
+              >
+                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Admins</span>
+                <p className="text-xl font-black text-[#12315A]">{adminAccounts.length + 1}</p>
+                <span className="text-[10px] text-blue-700 font-bold underline">Manage Team &rarr;</span>
+              </div>
+            )}
           </div>
 
           {/* Quick Action Cards & Recent Inquiries Preview */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
             {/* Recent Inquiries Quick Table */}
-            <div className="lg:col-span-8 bg-white p-6 rounded-3xl border border-slate-200 shadow-sm space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h3 className="text-base font-bold text-[#12315A]">Recent Student Applications & Admission Forms</h3>
-                  <p className="text-xs text-slate-400">
-                    Online application forms and payment receipts submitted by students ({inquiries.length} total)
-                  </p>
+            {canViewInquiries ? (
+              <div className="lg:col-span-8 bg-white p-6 rounded-3xl border border-slate-200 shadow-sm space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-base font-bold text-[#12315A]">Recent Student Applications & Admission Forms</h3>
+                    <p className="text-xs text-slate-400">
+                      Online application forms and payment receipts submitted by students ({inquiries.length} total)
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={isRefreshingInquiries}
+                      onClick={() => handleRefreshInquiries(false)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold cursor-pointer"
+                      title="Fetch latest student application forms from database"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${isRefreshingInquiries ? 'animate-spin' : ''}`} />
+                      <span>{isRefreshingInquiries ? 'Syncing...' : 'Refresh'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setInquiryStatusFilter('ALL');
+                        setInquirySearch('');
+                        setActiveTab('inquiries');
+                      }}
+                      className="text-xs font-bold text-blue-700 hover:underline cursor-pointer"
+                    >
+                      View All ({inquiries.length}) &rarr;
+                    </button>
+                  </div>
                 </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    disabled={isRefreshingInquiries}
-                    onClick={() => handleRefreshInquiries(false)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold cursor-pointer"
-                    title="Fetch latest student application forms from database"
-                  >
-                    <RefreshCw className={`w-3 h-3 ${isRefreshingInquiries ? 'animate-spin' : ''}`} />
-                    <span>{isRefreshingInquiries ? 'Syncing...' : 'Refresh'}</span>
-                  </button>
+
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-slate-100 text-slate-400 text-[10px] uppercase font-bold">
+                        <th className="py-2.5 px-3">Ref ID</th>
+                        <th className="py-2.5 px-3">Student Name</th>
+                        <th className="py-2.5 px-3">Course</th>
+                        <th className="py-2.5 px-3">Payment Proof</th>
+                        <th className="py-2.5 px-3">Status</th>
+                        <th className="py-2.5 px-3 text-right">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {sortByDate(inquiries, (i) => i.createdAt, 'desc', {
+                        getFallbackDate: (i) => i.updatedAt,
+                        getId: (i) => i.id,
+                      })
+                        .slice(0, 6)
+                        .map((inq) => (
+                        <tr key={inq.id} className="hover:bg-slate-50">
+                          <td className="py-2.5 px-3 font-mono font-bold text-slate-700">{inq.referenceNumber}</td>
+                          <td className="py-2.5 px-3 font-semibold text-slate-900">{inq.fullName}</td>
+                          <td className="py-2.5 px-3 text-slate-600">{inq.courseName}</td>
+                          <td className="py-2.5 px-3">
+                            {inq.hasPaymentProof ? (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300">
+                                <Receipt className="w-3 h-3 text-amber-600" />
+                                <span>{inq.paymentMethod || 'Slip'}</span>
+                                {inq.paymentAmount && <span>(Rs.{inq.paymentAmount})</span>}
+                              </span>
+                            ) : (
+                              <span className="text-[11px] text-slate-400">No Slip</span>
+                            )}
+                          </td>
+                          <td className="py-2.5 px-3">
+                            <span
+                              className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                                inq.status === 'Verified & Enrolled'
+                                  ? 'bg-emerald-100 text-emerald-800'
+                                  : inq.status === 'New'
+                                  ? 'bg-amber-100 text-amber-800'
+                                  : inq.status === 'Admission Confirmed'
+                                  ? 'bg-blue-100 text-blue-800'
+                                  : 'bg-slate-100 text-slate-700'
+                              }`}
+                            >
+                              {inq.status}
+                            </span>
+                          </td>
+                          <td className="py-2.5 px-3 text-right">
+                            <div className="flex items-center justify-end gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  handleOpenInquiryDetail(inq);
+                                  setActiveTab('inquiries');
+                                }}
+                                className="px-2 py-1 rounded bg-blue-50 text-blue-700 hover:bg-blue-100 text-[11px] font-bold cursor-pointer"
+                              >
+                                {canCreateAndEdit && inq.hasPaymentProof && !inq.paymentVerified ? 'Verify Proof' : 'View'}
+                              </button>
+                              {canDeleteRecords && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setConfirmAction({
+                                      title: 'Delete Admission Inquiry',
+                                      message: `Permanently delete inquiry ${inq.referenceNumber} for ${inq.fullName}?`,
+                                      confirmLabel: 'Delete Inquiry',
+                                      onConfirm: async () => {
+                                        await deleteInquiry(inq.id);
+                                        setInquiryToastMessage(
+                                          `Inquiry ${inq.referenceNumber} (${inq.fullName}) deleted successfully.`
+                                        );
+                                        setTimeout(() => setInquiryToastMessage(null), 3500);
+                                      },
+                                    });
+                                  }}
+                                  className="px-2 py-1 rounded text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 text-[11px] font-bold flex items-center gap-1 cursor-pointer transition-colors"
+                                  title={`Delete ${inq.referenceNumber}`}
+                                >
+                                  <Trash2 className="w-3 h-3 text-rose-600" />
+                                  <span>Delete</span>
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            ) : (
+              <div className="lg:col-span-8 bg-white p-6 rounded-3xl border border-slate-200 shadow-sm flex flex-col justify-center items-center text-center space-y-2 py-12">
+                <Lock className="w-8 h-8 text-slate-300" />
+                <h3 className="text-sm font-bold text-[#12315A]">Scoped Dashboard Overview</h3>
+                <p className="text-xs text-slate-500 max-w-md">
+                  Select any permitted tab above (such as Study Materials, Notices, Batches, or Mock Tests) to manage your assigned areas.
+                </p>
+              </div>
+            )}
+
+            {/* Admin Management Shortcuts */}
+            <div className="lg:col-span-4 bg-slate-50 p-6 rounded-3xl border border-slate-200 space-y-4 text-xs">
+              <h3 className="text-sm font-bold text-[#12315A]">Administrative Controls</h3>
+              <p className="text-slate-500">Fast shortcuts to sections enabled for your account.</p>
+
+              <div className="space-y-2 pt-1">
+                {canViewInquiries && (
                   <button
                     type="button"
                     onClick={() => {
@@ -1393,193 +1704,96 @@ export const AdminDashboardPage: React.FC = () => {
                       setInquirySearch('');
                       setActiveTab('inquiries');
                     }}
-                    className="text-xs font-bold text-blue-700 hover:underline cursor-pointer"
+                    className="w-full py-2.5 px-3 rounded-xl bg-amber-50 border border-amber-300 text-left font-bold text-[#12315A] hover:border-amber-500 flex items-center justify-between cursor-pointer"
                   >
-                    View All ({inquiries.length}) &rarr;
+                    <span>View Student Application Forms ({inquiries.length})</span>
+                    <FileText className="w-4 h-4 text-amber-700" />
                   </button>
-                </div>
-              </div>
-
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead>
-                    <tr className="border-b border-slate-100 text-slate-400 text-[10px] uppercase font-bold">
-                      <th className="py-2.5 px-3">Ref ID</th>
-                      <th className="py-2.5 px-3">Student Name</th>
-                      <th className="py-2.5 px-3">Course</th>
-                      <th className="py-2.5 px-3">Payment Proof</th>
-                      <th className="py-2.5 px-3">Status</th>
-                      <th className="py-2.5 px-3 text-right">Action</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {sortByDate(inquiries, (i) => i.createdAt, 'desc', {
-                      getFallbackDate: (i) => i.updatedAt,
-                      getId: (i) => i.id,
-                    })
-                      .slice(0, 6)
-                      .map((inq) => (
-                      <tr key={inq.id} className="hover:bg-slate-50">
-                        <td className="py-2.5 px-3 font-mono font-bold text-slate-700">{inq.referenceNumber}</td>
-                        <td className="py-2.5 px-3 font-semibold text-slate-900">{inq.fullName}</td>
-                        <td className="py-2.5 px-3 text-slate-600">{inq.courseName}</td>
-                        <td className="py-2.5 px-3">
-                          {inq.hasPaymentProof ? (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300">
-                              <Receipt className="w-3 h-3 text-amber-600" />
-                              <span>{inq.paymentMethod || 'Slip'}</span>
-                              {inq.paymentAmount && <span>(Rs.{inq.paymentAmount})</span>}
-                            </span>
-                          ) : (
-                            <span className="text-[11px] text-slate-400">No Slip</span>
-                          )}
-                        </td>
-                        <td className="py-2.5 px-3">
-                          <span
-                            className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                              inq.status === 'Verified & Enrolled'
-                                ? 'bg-emerald-100 text-emerald-800'
-                                : inq.status === 'New'
-                                ? 'bg-amber-100 text-amber-800'
-                                : inq.status === 'Admission Confirmed'
-                                ? 'bg-blue-100 text-blue-800'
-                                : 'bg-slate-100 text-slate-700'
-                            }`}
-                          >
-                            {inq.status}
-                          </span>
-                        </td>
-                        <td className="py-2.5 px-3 text-right">
-                          <div className="flex items-center justify-end gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                handleOpenInquiryDetail(inq);
-                                setActiveTab('inquiries');
-                              }}
-                              className="px-2 py-1 rounded bg-blue-50 text-blue-700 hover:bg-blue-100 text-[11px] font-bold cursor-pointer"
-                            >
-                              {inq.hasPaymentProof && !inq.paymentVerified ? 'Verify Proof' : 'View'}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setConfirmAction({
-                                  title: 'Delete Admission Inquiry',
-                                  message: `Permanently delete inquiry ${inq.referenceNumber} for ${inq.fullName}?`,
-                                  confirmLabel: 'Delete Inquiry',
-                                  onConfirm: async () => {
-                                    await deleteInquiry(inq.id);
-                                    setInquiryToastMessage(
-                                      `Inquiry ${inq.referenceNumber} (${inq.fullName}) deleted successfully.`
-                                    );
-                                    setTimeout(() => setInquiryToastMessage(null), 3500);
-                                  },
-                                });
-                              }}
-                              className="px-2 py-1 rounded text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 text-[11px] font-bold flex items-center gap-1 cursor-pointer transition-colors"
-                              title={`Delete ${inq.referenceNumber}`}
-                            >
-                              <Trash2 className="w-3 h-3 text-rose-600" />
-                              <span>Delete</span>
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-
-            {/* Admin Management Shortcuts */}
-            <div className="lg:col-span-4 bg-slate-50 p-6 rounded-3xl border border-slate-200 space-y-4 text-xs">
-              <h3 className="text-sm font-bold text-[#12315A]">Administrative Controls</h3>
-              <p className="text-slate-500">Fast access to manage content without editing source code.</p>
-
-              <div className="space-y-2 pt-1">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setInquiryStatusFilter('ALL');
-                    setInquirySearch('');
-                    setActiveTab('inquiries');
-                  }}
-                  className="w-full py-2.5 px-3 rounded-xl bg-amber-50 border border-amber-300 text-left font-bold text-[#12315A] hover:border-amber-500 flex items-center justify-between cursor-pointer"
-                >
-                  <span>View Student Application Forms ({inquiries.length})</span>
-                  <FileText className="w-4 h-4 text-amber-700" />
-                </button>
-                <button
-                  onClick={() => {
-                    setQuickCreateBatchConfig(null);
-                    setEditingGroup(null);
-                    setIsGroupModalOpen(true);
-                  }}
-                  className="w-full py-2.5 px-3 rounded-xl bg-white border border-indigo-200 text-left font-bold text-[#12315A] hover:border-indigo-500 flex items-center justify-between cursor-pointer"
-                >
-                  <span>Create New Academic Batch</span>
-                  <Plus className="w-4 h-4 text-indigo-700" />
-                </button>
-                <button
-                  onClick={() => {
-                    setEditingNotice(null);
-                    setIsNoticeModalOpen(true);
-                  }}
-                  className="w-full py-2.5 px-3 rounded-xl bg-white border border-slate-200 text-left font-bold text-slate-800 hover:border-blue-500 flex items-center justify-between cursor-pointer"
-                >
-                  <span>Publish New Notice</span>
-                  <Plus className="w-4 h-4 text-blue-700" />
-                </button>
-                <button
-                  onClick={() => {
-                    setEditingMaterial(null);
-                    setMaterialModalDefaultType('PDF Notes');
-                    setIsMaterialModalOpen(true);
-                  }}
-                  className="w-full py-2.5 px-3 rounded-xl bg-white border border-slate-200 text-left font-bold text-slate-800 hover:border-blue-500 flex items-center justify-between cursor-pointer"
-                >
-                  <span>Upload Study Material (PDF / Word / Image)</span>
-                  <Plus className="w-4 h-4 text-blue-700" />
-                </button>
-                <button
-                  onClick={() => {
-                    setEditingMaterial(null);
-                    setMaterialModalDefaultType('Recorded Videos');
-                    setIsMaterialModalOpen(true);
-                  }}
-                  className="w-full py-2.5 px-3 rounded-xl bg-rose-50 border border-rose-200 text-left font-bold text-rose-900 hover:border-rose-500 flex items-center justify-between cursor-pointer"
-                >
-                  <span>Upload Video Lecture (View-Only)</span>
-                  <Video className="w-4 h-4 text-rose-600" />
-                </button>
-                <button
-                  type="button"
-                  onClick={openAddAdminModalDirect}
-                  className="w-full py-2.5 px-3 rounded-xl bg-blue-50 border border-blue-300 text-left font-bold text-[#12315A] hover:border-blue-500 flex items-center justify-between cursor-pointer"
-                >
-                  <span>+ Add New Full-Access Admin ({adminAccounts.length + 1})</span>
-                  <UserPlus className="w-4 h-4 text-blue-700" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('admins')}
-                  className="w-full py-2.5 px-3 rounded-xl bg-white border border-blue-200 text-left font-bold text-[#12315A] hover:border-blue-500 flex items-center justify-between cursor-pointer"
-                >
-                  <span>Manage Admin Team ({adminAccounts.length + 1})</span>
-                  <ShieldCheck className="w-4 h-4 text-blue-700" />
-                </button>
-                <button
-                  onClick={() => setActiveTab('settings')}
-                  className="w-full py-2.5 px-3 rounded-xl bg-white border border-slate-200 text-left font-bold text-slate-800 hover:border-blue-500 flex items-center justify-between cursor-pointer"
-                >
-                  <span>Update Contact & Branding</span>
-                  <Settings className="w-4 h-4 text-slate-500" />
-                </button>
+                )}
+                {canViewBatches && canCreateAndEdit && (
+                  <button
+                    onClick={() => {
+                      setQuickCreateBatchConfig(null);
+                      setEditingGroup(null);
+                      setIsGroupModalOpen(true);
+                    }}
+                    className="w-full py-2.5 px-3 rounded-xl bg-white border border-indigo-200 text-left font-bold text-[#12315A] hover:border-indigo-500 flex items-center justify-between cursor-pointer"
+                  >
+                    <span>Create New Academic Batch</span>
+                    <Plus className="w-4 h-4 text-indigo-700" />
+                  </button>
+                )}
+                {canViewNotices && canCreateAndEdit && (
+                  <button
+                    onClick={() => {
+                      setEditingNotice(null);
+                      setIsNoticeModalOpen(true);
+                    }}
+                    className="w-full py-2.5 px-3 rounded-xl bg-white border border-slate-200 text-left font-bold text-slate-800 hover:border-blue-500 flex items-center justify-between cursor-pointer"
+                  >
+                    <span>Publish New Notice</span>
+                    <Plus className="w-4 h-4 text-blue-700" />
+                  </button>
+                )}
+                {canViewMaterials && canCreateAndEdit && (
+                  <>
+                    <button
+                      onClick={() => {
+                        setEditingMaterial(null);
+                        setMaterialModalDefaultType('PDF Notes');
+                        setIsMaterialModalOpen(true);
+                      }}
+                      className="w-full py-2.5 px-3 rounded-xl bg-white border border-slate-200 text-left font-bold text-slate-800 hover:border-blue-500 flex items-center justify-between cursor-pointer"
+                    >
+                      <span>Upload Study Material (PDF / Word / Image)</span>
+                      <Plus className="w-4 h-4 text-blue-700" />
+                    </button>
+                    <button
+                      onClick={() => {
+                        setEditingMaterial(null);
+                        setMaterialModalDefaultType('Recorded Videos');
+                        setIsMaterialModalOpen(true);
+                      }}
+                      className="w-full py-2.5 px-3 rounded-xl bg-rose-50 border border-rose-200 text-left font-bold text-rose-900 hover:border-rose-500 flex items-center justify-between cursor-pointer"
+                    >
+                      <span>Upload Video Lecture (View-Only)</span>
+                      <Video className="w-4 h-4 text-rose-600" />
+                    </button>
+                  </>
+                )}
+                {canManageAdmins && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={openAddAdminModalDirect}
+                      className="w-full py-2.5 px-3 rounded-xl bg-blue-50 border border-blue-300 text-left font-bold text-[#12315A] hover:border-blue-500 flex items-center justify-between cursor-pointer"
+                    >
+                      <span>+ Add New Admin &amp; Choose Permissions ({adminAccounts.length + 1})</span>
+                      <UserPlus className="w-4 h-4 text-blue-700" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('admins')}
+                      className="w-full py-2.5 px-3 rounded-xl bg-white border border-blue-200 text-left font-bold text-[#12315A] hover:border-blue-500 flex items-center justify-between cursor-pointer"
+                    >
+                      <span>Manage Admin Team ({adminAccounts.length + 1})</span>
+                      <ShieldCheck className="w-4 h-4 text-blue-700" />
+                    </button>
+                  </>
+                )}
+                {canViewSettings && (
+                  <button
+                    onClick={() => setActiveTab('settings')}
+                    className="w-full py-2.5 px-3 rounded-xl bg-white border border-slate-200 text-left font-bold text-slate-800 hover:border-blue-500 flex items-center justify-between cursor-pointer"
+                  >
+                    <span>{canCreateAndEdit ? 'Update Contact & Branding' : 'View Contact & Branding'}</span>
+                    <Settings className="w-4 h-4 text-slate-500" />
+                  </button>
+                )}
               </div>
 
               <div className="pt-3 border-t border-slate-200 text-[11px] text-slate-500">
-                <strong>System Notice:</strong> Data changes are persisted in real time into local database storage and synced across the application.
+                <strong>System Notice:</strong> Actions are guarded by your account permissions and synced across the application.
               </div>
             </div>
           </div>
@@ -1587,8 +1801,9 @@ export const AdminDashboardPage: React.FC = () => {
       )}
 
       {/* TAB 2: ADMISSION INQUIRIES MANAGEMENT */}
-      {activeTab === 'inquiries' && (
+      {activeTab === 'inquiries' && canViewInquiries && (
         <div className="space-y-6 animate-fadeIn">
+          {renderReadOnlyBanner('Student Applications & Fee Verification')}
           {/* Quick-Switcher between Regular Course Admissions and Mock Exam Registered Students */}
           <div className="bg-slate-100 p-1.5 rounded-2xl flex flex-col sm:flex-row items-center gap-2 border border-slate-200 shadow-2xs">
             <button
@@ -1598,14 +1813,16 @@ export const AdminDashboardPage: React.FC = () => {
               <GraduationCap className="w-4 h-4 text-amber-400" />
               <span>Admission Applications & Inquiries ({inquiries.length})</span>
             </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('registered-students')}
-              className="w-full sm:flex-1 py-2.5 px-4 rounded-xl text-xs font-bold bg-white text-slate-700 hover:bg-slate-50 hover:text-blue-900 border border-slate-200 flex items-center justify-center gap-2 transition-colors cursor-pointer"
-            >
-              <UserCheck className="w-4 h-4 text-blue-700" />
-              <span>Mock Exam Registered Students ({mockTestRegistrations.length}) &rarr;</span>
-            </button>
+            {canViewRegisteredStudents && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('registered-students')}
+                className="w-full sm:flex-1 py-2.5 px-4 rounded-xl text-xs font-bold bg-white text-slate-700 hover:bg-slate-50 hover:text-blue-900 border border-slate-200 flex items-center justify-center gap-2 transition-colors cursor-pointer"
+              >
+                <UserCheck className="w-4 h-4 text-blue-700" />
+                <span>Mock Exam Registered Students ({mockTestRegistrations.length}) &rarr;</span>
+              </button>
+            )}
           </div>
 
           {/* Inquiries Header & Batch Actions */}
@@ -1644,7 +1861,7 @@ export const AdminDashboardPage: React.FC = () => {
               </button>
 
               {/* Delete Sample / Demo Data Button */}
-              {(() => {
+              {canDeleteRecords && (() => {
                 const demoList = inquiries.filter(
                   (i) =>
                     i.id === 'inq-1' ||
@@ -1682,7 +1899,7 @@ export const AdminDashboardPage: React.FC = () => {
               })()}
 
               {/* Delete All Inquiries Button */}
-              {inquiries.length > 0 && (
+              {canDeleteRecords && inquiries.length > 0 && (
                 <button
                   type="button"
                   onClick={() => {
@@ -1707,14 +1924,16 @@ export const AdminDashboardPage: React.FC = () => {
               )}
 
               {/* Export CSV Button */}
-              <button
-                type="button"
-                onClick={exportInquiriesCSV}
-                className="px-3.5 py-2.5 rounded-xl text-xs font-bold text-[#12315A] bg-blue-50 hover:bg-blue-100 border border-blue-200 transition-colors flex items-center gap-1.5 cursor-pointer shadow-2xs"
-              >
-                <Download className="w-3.5 h-3.5 text-blue-700" />
-                <span>Export CSV</span>
-              </button>
+              {canExportCsv && (
+                <button
+                  type="button"
+                  onClick={exportInquiriesCSV}
+                  className="px-3.5 py-2.5 rounded-xl text-xs font-bold text-[#12315A] bg-blue-50 hover:bg-blue-100 border border-blue-200 transition-colors flex items-center gap-1.5 cursor-pointer shadow-2xs"
+                >
+                  <Download className="w-3.5 h-3.5 text-blue-700" />
+                  <span>Export CSV</span>
+                </button>
+              )}
             </div>
           </div>
 
@@ -1814,7 +2033,7 @@ export const AdminDashboardPage: React.FC = () => {
           </div>
 
           {/* Multi-Select Batch Actions Bar */}
-          {selectedInquiryIds.length > 0 && (
+          {canDeleteRecords && selectedInquiryIds.length > 0 && (
             <div className="p-3.5 bg-rose-50 border border-rose-200 rounded-2xl flex items-center justify-between gap-3 text-xs animate-fadeIn shadow-xs">
               <div className="flex items-center gap-2 text-rose-950 font-bold">
                 <CheckCircle2 className="w-4 h-4 text-rose-600" />
@@ -1858,24 +2077,26 @@ export const AdminDashboardPage: React.FC = () => {
               <table className="w-full text-left text-xs">
                 <thead>
                   <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 text-[10px] uppercase font-bold tracking-wider">
-                    <th className="py-3 px-3 w-8 text-center">
-                      <input
-                        type="checkbox"
-                        aria-label="Select all inquiries"
-                        checked={
-                          filteredInquiries.length > 0 &&
-                          filteredInquiries.every((i) => selectedInquiryIds.includes(i.id))
-                        }
-                        onChange={(e) => {
-                          if (e.target.checked) {
-                            setSelectedInquiryIds(filteredInquiries.map((i) => i.id));
-                          } else {
-                            setSelectedInquiryIds([]);
+                    {canDeleteRecords && (
+                      <th className="py-3 px-3 w-8 text-center">
+                        <input
+                          type="checkbox"
+                          aria-label="Select all inquiries"
+                          checked={
+                            filteredInquiries.length > 0 &&
+                            filteredInquiries.every((i) => selectedInquiryIds.includes(i.id))
                           }
-                        }}
-                        className="rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer w-4 h-4"
-                      />
-                    </th>
+                          onChange={(e) => {
+                            if (e.target.checked) {
+                              setSelectedInquiryIds(filteredInquiries.map((i) => i.id));
+                            } else {
+                              setSelectedInquiryIds([]);
+                            }
+                          }}
+                          className="rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer w-4 h-4"
+                        />
+                      </th>
+                    )}
                     <th className="py-3 px-3">Ref Number</th>
                     <th className="py-3 px-4">Student Name</th>
                     <th className="py-3 px-4">Program & Level</th>
@@ -1890,7 +2111,7 @@ export const AdminDashboardPage: React.FC = () => {
                 <tbody className="divide-y divide-slate-100">
                   {filteredInquiries.length === 0 ? (
                     <tr>
-                      <td colSpan={10} className="py-12 px-6 text-center space-y-3">
+                      <td colSpan={canDeleteRecords ? 10 : 9} className="py-12 px-6 text-center space-y-3">
                         <div className="w-12 h-12 rounded-2xl bg-slate-100 text-slate-400 flex items-center justify-center mx-auto">
                           <FileText className="w-6 h-6" />
                         </div>
@@ -1943,21 +2164,23 @@ export const AdminDashboardPage: React.FC = () => {
                         selectedInquiryIds.includes(inq.id) ? 'bg-rose-50/40' : ''
                       }`}
                     >
-                      <td className="py-3 px-3 text-center">
-                        <input
-                          type="checkbox"
-                          aria-label={`Select ${inq.referenceNumber}`}
-                          checked={selectedInquiryIds.includes(inq.id)}
-                          onChange={(e) => {
-                            if (e.target.checked) {
-                              setSelectedInquiryIds((prev) => [...prev, inq.id]);
-                            } else {
-                              setSelectedInquiryIds((prev) => prev.filter((id) => id !== inq.id));
-                            }
-                          }}
-                          className="rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer w-4 h-4"
-                        />
-                      </td>
+                      {canDeleteRecords && (
+                        <td className="py-3 px-3 text-center">
+                          <input
+                            type="checkbox"
+                            aria-label={`Select ${inq.referenceNumber}`}
+                            checked={selectedInquiryIds.includes(inq.id)}
+                            onChange={(e) => {
+                              if (e.target.checked) {
+                                setSelectedInquiryIds((prev) => [...prev, inq.id]);
+                              } else {
+                                setSelectedInquiryIds((prev) => prev.filter((id) => id !== inq.id));
+                              }
+                            }}
+                            className="rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer w-4 h-4"
+                          />
+                        </td>
+                      )}
                       <td className="py-3 px-3 font-mono">
                         <span className="font-bold text-slate-800 block">{inq.referenceNumber}</span>
                         {inq.createdAt && (
@@ -1981,8 +2204,10 @@ export const AdminDashboardPage: React.FC = () => {
                           return (
                             <div className="flex items-center gap-1.5">
                               <select
+                                disabled={!canCreateAndEdit}
                                 value={resolved.batchId}
                                 onChange={(e) => {
+                                  if (!canCreateAndEdit) return;
                                   const chosenId = e.target.value;
                                   if (chosenId === '__create_new__') {
                                     setEditingGroup(null);
@@ -2010,7 +2235,7 @@ export const AdminDashboardPage: React.FC = () => {
                                     setInquiryToastMessage
                                   );
                                 }}
-                                className={`px-2 py-1 rounded-lg text-[11px] font-bold border max-w-[185px] focus:outline-none cursor-pointer ${
+                                className={`px-2 py-1 rounded-lg text-[11px] font-bold border max-w-[185px] focus:outline-none disabled:opacity-65 disabled:cursor-not-allowed cursor-pointer ${
                                   resolved.batchId
                                     ? 'bg-indigo-50 text-indigo-900 border-indigo-200'
                                     : 'bg-slate-50 text-slate-600 border-slate-200'
@@ -2061,7 +2286,7 @@ export const AdminDashboardPage: React.FC = () => {
                                   <CheckCircle2 className="w-3 h-3 text-emerald-600" />
                                   <span>Enrolled ({inq.assignedStudentId || 'ID Issued'})</span>
                                 </span>
-                              ) : (
+                              ) : canCreateAndEdit ? (
                                 <button
                                   type="button"
                                   onClick={() => handleOpenInquiryDetail(inq)}
@@ -2070,6 +2295,8 @@ export const AdminDashboardPage: React.FC = () => {
                                   <AlertCircle className="w-3 h-3 text-slate-950" />
                                   <span>Verify & Enroll</span>
                                 </button>
+                              ) : (
+                                <span className="text-[10px] font-semibold text-amber-700">Pending Verification</span>
                               )}
                             </div>
                           </div>
@@ -2097,11 +2324,13 @@ export const AdminDashboardPage: React.FC = () => {
                       </td>
                       <td className="py-3 px-4">
                         <select
+                          disabled={!canCreateAndEdit}
                           value={inq.status}
-                          onChange={(e) =>
-                            updateInquiryStatus(inq.id, e.target.value as InquiryStatus, 'Admin updated status')
-                          }
-                          className={`px-2 py-1 rounded text-[11px] font-bold border focus:outline-none ${
+                          onChange={(e) => {
+                            if (!canCreateAndEdit) return;
+                            updateInquiryStatus(inq.id, e.target.value as InquiryStatus, 'Admin updated status');
+                          }}
+                          className={`px-2 py-1 rounded text-[11px] font-bold border focus:outline-none disabled:opacity-70 disabled:cursor-not-allowed ${
                             inq.status === 'Verified & Enrolled'
                               ? 'bg-emerald-100 text-emerald-900 border-emerald-300'
                               : inq.status === 'New'
@@ -2127,31 +2356,33 @@ export const AdminDashboardPage: React.FC = () => {
                             onClick={() => handleOpenInquiryDetail(inq)}
                             className="px-2.5 py-1 rounded-lg text-xs font-bold text-blue-700 bg-blue-50 hover:bg-blue-100 transition-colors cursor-pointer"
                           >
-                            {inq.hasPaymentProof && !inq.paymentVerified ? 'Verify Proof' : 'Details'}
+                            {canCreateAndEdit && inq.hasPaymentProof && !inq.paymentVerified ? 'Verify Proof' : 'Details'}
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setConfirmAction({
-                                title: 'Delete Admission Inquiry',
-                                message: `Permanently delete inquiry ${inq.referenceNumber} for ${inq.fullName}?`,
-                                confirmLabel: 'Delete Inquiry',
-                                onConfirm: async () => {
-                                  await deleteInquiry(inq.id);
-                                  setSelectedInquiryIds((prev) => prev.filter((id) => id !== inq.id));
-                                  setInquiryToastMessage(
-                                    `Inquiry ${inq.referenceNumber} (${inq.fullName}) deleted successfully.`
-                                  );
-                                  setTimeout(() => setInquiryToastMessage(null), 3500);
-                                },
-                              });
-                            }}
-                            className="px-2.5 py-1 rounded-lg text-xs font-bold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 transition-colors flex items-center gap-1 cursor-pointer shadow-2xs"
-                            title={`Delete inquiry ${inq.referenceNumber}`}
-                          >
-                            <Trash2 className="w-3.5 h-3.5 text-rose-600" />
-                            <span>Delete</span>
-                          </button>
+                          {canDeleteRecords && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setConfirmAction({
+                                  title: 'Delete Admission Inquiry',
+                                  message: `Permanently delete inquiry ${inq.referenceNumber} for ${inq.fullName}?`,
+                                  confirmLabel: 'Delete Inquiry',
+                                  onConfirm: async () => {
+                                    await deleteInquiry(inq.id);
+                                    setSelectedInquiryIds((prev) => prev.filter((id) => id !== inq.id));
+                                    setInquiryToastMessage(
+                                      `Inquiry ${inq.referenceNumber} (${inq.fullName}) deleted successfully.`
+                                    );
+                                    setTimeout(() => setInquiryToastMessage(null), 3500);
+                                  },
+                                });
+                              }}
+                              className="px-2.5 py-1 rounded-lg text-xs font-bold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 transition-colors flex items-center gap-1 cursor-pointer shadow-2xs"
+                              title={`Delete inquiry ${inq.referenceNumber}`}
+                            >
+                              <Trash2 className="w-3.5 h-3.5 text-rose-600" />
+                              <span>Delete</span>
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -2251,8 +2482,10 @@ export const AdminDashboardPage: React.FC = () => {
                   const resolved = resolveAssignedBatchInfo(selectedInquiryDetail);
                   return (
                     <select
+                      disabled={!canCreateAndEdit}
                       value={resolved.batchId}
                       onChange={(e) => {
+                        if (!canCreateAndEdit) return;
                         const chosenId = e.target.value;
                         if (chosenId === '__create_new__') {
                           setEditingGroup(null);
@@ -2296,7 +2529,7 @@ export const AdminDashboardPage: React.FC = () => {
                             : `Batch assignment cleared for ${selectedInquiryDetail.fullName}.`
                         );
                       }}
-                      className="px-3 py-2 rounded-xl border border-indigo-300 bg-white text-xs font-bold text-slate-900 focus:ring-2 focus:ring-indigo-500 focus:outline-none max-w-[245px] cursor-pointer"
+                      className="px-3 py-2 rounded-xl border border-indigo-300 bg-white text-xs font-bold text-slate-900 focus:ring-2 focus:ring-indigo-500 focus:outline-none max-w-[245px] disabled:opacity-65 disabled:cursor-not-allowed cursor-pointer"
                     >
                       {renderBatchOptions(
                         selectedInquiryDetail.courseSlug,
@@ -2473,75 +2706,79 @@ export const AdminDashboardPage: React.FC = () => {
                         </div>
                       </div>
 
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
-                        <div>
-                          <label className="block text-[10px] font-bold text-slate-700 uppercase mb-1">
-                            Student Login ID (Mobile Number)
-                          </label>
-                          <input
-                            type="text"
-                            value={assignedStudentIdInput}
-                            onChange={(e) => setAssignedStudentIdInput(e.target.value)}
-                            placeholder="e.g. 98XXXXXXXX"
-                            className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs font-mono font-bold focus:ring-2 focus:ring-blue-500 focus:outline-none"
-                          />
-                        </div>
+                      {canCreateAndEdit && (
+                        <>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+                            <div>
+                              <label className="block text-[10px] font-bold text-slate-700 uppercase mb-1">
+                                Student Login ID (Mobile Number)
+                              </label>
+                              <input
+                                type="text"
+                                value={assignedStudentIdInput}
+                                onChange={(e) => setAssignedStudentIdInput(e.target.value)}
+                                placeholder="e.g. 98XXXXXXXX"
+                                className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs font-mono font-bold focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                              />
+                            </div>
 
-                        <div>
-                          <label className="block text-[10px] font-bold text-slate-700 uppercase mb-1">
-                            Assign Academic Batch
-                          </label>
-                          <select
-                            value={assignedBatchIdInput}
-                            onChange={(e) => setAssignedBatchIdInput(e.target.value)}
-                            className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs font-semibold focus:ring-2 focus:ring-blue-500 focus:outline-none"
-                          >
-                            <option value="">Auto / Course Default Batch</option>
-                            {studentGroups
-                              .slice()
-                              .sort((a, b) =>
-                                a.courseSlug === selectedInquiryDetail.courseSlug ? -1 : b.courseSlug === selectedInquiryDetail.courseSlug ? 1 : 0
-                              )
-                              .map((g) => (
-                                <option key={g.id} value={g.id}>
-                                  {g.name || g.title} ({g.shift} • {g.batchYear})
-                                </option>
-                              ))}
-                          </select>
-                        </div>
-                      </div>
+                            <div>
+                              <label className="block text-[10px] font-bold text-slate-700 uppercase mb-1">
+                                Assign Academic Batch
+                              </label>
+                              <select
+                                value={assignedBatchIdInput}
+                                onChange={(e) => setAssignedBatchIdInput(e.target.value)}
+                                className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs font-semibold focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                              >
+                                <option value="">Auto / Course Default Batch</option>
+                                {studentGroups
+                                  .slice()
+                                  .sort((a, b) =>
+                                    a.courseSlug === selectedInquiryDetail.courseSlug ? -1 : b.courseSlug === selectedInquiryDetail.courseSlug ? 1 : 0
+                                  )
+                                  .map((g) => (
+                                    <option key={g.id} value={g.id}>
+                                      {g.name || g.title} ({g.shift} • {g.batchYear})
+                                    </option>
+                                  ))}
+                              </select>
+                            </div>
+                          </div>
 
-                      <div className="flex justify-end pt-1">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const chosenBatch = studentGroups.find((g) => g.id === assignedBatchIdInput);
-                            verifyAndEnrollApplicant(
-                              selectedInquiryDetail.id,
-                              assignedStudentIdInput,
-                              undefined,
-                              assignedBatchIdInput || undefined
-                            );
-                            setSelectedInquiryDetail((prev: any) => ({
-                              ...prev,
-                              status: 'Verified & Enrolled',
-                              paymentVerified: true,
-                              assignedStudentId: assignedStudentIdInput,
-                              batchId: chosenBatch?.id || prev.batchId,
-                              batchName: chosenBatch ? (chosenBatch.name || chosenBatch.title) : prev.batchName,
-                              verifiedBy: currentUser?.name || 'Administrator',
-                              verifiedAt: new Date().toISOString(),
-                            }));
-                            setVerificationSuccessToast(
-                              `Student ${selectedInquiryDetail.fullName} has been verified and enrolled with ID ${assignedStudentIdInput}${chosenBatch ? ` (${chosenBatch.name || chosenBatch.title})` : ''}!`
-                            );
-                          }}
-                          className="w-full sm:w-auto px-5 py-2.5 rounded-xl font-bold text-white bg-emerald-600 hover:bg-emerald-700 transition-colors shadow-md flex items-center justify-center gap-2 cursor-pointer"
-                        >
-                          <CheckCircle2 className="w-4 h-4" />
-                          <span>Verify Payment & Enroll Student</span>
-                        </button>
-                      </div>
+                          <div className="flex justify-end pt-1">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const chosenBatch = studentGroups.find((g) => g.id === assignedBatchIdInput);
+                                verifyAndEnrollApplicant(
+                                  selectedInquiryDetail.id,
+                                  assignedStudentIdInput,
+                                  undefined,
+                                  assignedBatchIdInput || undefined
+                                );
+                                setSelectedInquiryDetail((prev: any) => ({
+                                  ...prev,
+                                  status: 'Verified & Enrolled',
+                                  paymentVerified: true,
+                                  assignedStudentId: assignedStudentIdInput,
+                                  batchId: chosenBatch?.id || prev.batchId,
+                                  batchName: chosenBatch ? (chosenBatch.name || chosenBatch.title) : prev.batchName,
+                                  verifiedBy: currentUser?.name || 'Administrator',
+                                  verifiedAt: new Date().toISOString(),
+                                }));
+                                setVerificationSuccessToast(
+                                  `Student ${selectedInquiryDetail.fullName} has been verified and enrolled with ID ${assignedStudentIdInput}${chosenBatch ? ` (${chosenBatch.name || chosenBatch.title})` : ''}!`
+                                );
+                              }}
+                              className="w-full sm:w-auto px-5 py-2.5 rounded-xl font-bold text-white bg-emerald-600 hover:bg-emerald-700 transition-colors shadow-md flex items-center justify-center gap-2 cursor-pointer"
+                            >
+                              <CheckCircle2 className="w-4 h-4" />
+                              <span>Verify Payment & Enroll Student</span>
+                            </button>
+                          </div>
+                        </>
+                      )}
                     </div>
                   )}
                 </div>
@@ -2553,6 +2790,7 @@ export const AdminDashboardPage: React.FC = () => {
                     at the campus admissions desk, you can manually verify and enroll them below.
                   </p>
                   {selectedInquiryDetail.status !== 'Verified & Enrolled' ? (
+                    canCreateAndEdit ? (
                     <div className="space-y-2.5 pt-1">
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                         <input
@@ -2618,6 +2856,11 @@ export const AdminDashboardPage: React.FC = () => {
                         <span>Manual Campus Desk Verification & Enroll</span>
                       </button>
                     </div>
+                    ) : (
+                      <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-semibold">
+                        View-only access: verification &amp; enrollment require edit permissions.
+                      </div>
+                    )
                   ) : (
                     <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-300 text-emerald-900 text-xs font-bold flex items-center gap-2">
                       <CheckCircle2 className="w-4 h-4 text-emerald-600" />
@@ -2650,61 +2893,67 @@ export const AdminDashboardPage: React.FC = () => {
               </div>
 
               {/* Add Note Form */}
-              <div className="flex gap-2">
-                <input
-                  type="text"
-                  placeholder="Record follow-up result or phone note..."
-                  value={newNoteText}
-                  onChange={(e) => setNewNoteText(e.target.value)}
-                  className="flex-1 px-3 py-2 rounded-xl border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-blue-500"
-                />
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (newNoteText.trim()) {
-                      addInquiryNote(selectedInquiryDetail.id, newNoteText);
-                      setNewNoteText('');
-                      // Update active modal view
-                      setSelectedInquiryDetail((prev: any) => ({
-                        ...prev,
-                        adminNotes: [
-                          ...(prev.adminNotes || []),
-                          { date: new Date().toLocaleDateString(), text: newNoteText, by: 'Administrator' },
-                        ],
-                      }));
-                    }
-                  }}
-                  className="px-4 py-2 rounded-xl font-bold text-white bg-[#12315A] hover:bg-blue-900 text-xs cursor-pointer"
-                >
-                  Save Note
-                </button>
-              </div>
+              {canCreateAndEdit && (
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    placeholder="Record follow-up result or phone note..."
+                    value={newNoteText}
+                    onChange={(e) => setNewNoteText(e.target.value)}
+                    className="flex-1 px-3 py-2 rounded-xl border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (newNoteText.trim()) {
+                        addInquiryNote(selectedInquiryDetail.id, newNoteText);
+                        setNewNoteText('');
+                        // Update active modal view
+                        setSelectedInquiryDetail((prev: any) => ({
+                          ...prev,
+                          adminNotes: [
+                            ...(prev.adminNotes || []),
+                            { date: new Date().toLocaleDateString(), text: newNoteText, by: 'Administrator' },
+                          ],
+                        }));
+                      }
+                    }}
+                    className="px-4 py-2 rounded-xl font-bold text-white bg-[#12315A] hover:bg-blue-900 text-xs cursor-pointer"
+                  >
+                    Save Note
+                  </button>
+                </div>
+              )}
             </div>
 
             <div className="pt-3 border-t border-slate-100 flex items-center justify-between">
-              <button
-                type="button"
-                onClick={() => {
-                  const target = selectedInquiryDetail;
-                  setConfirmAction({
-                    title: 'Delete Admission Inquiry',
-                    message: `Permanently delete inquiry ${target.referenceNumber} for ${target.fullName}?`,
-                    confirmLabel: 'Delete Inquiry',
-                    onConfirm: async () => {
-                      await deleteInquiry(target.id);
-                      setSelectedInquiryDetail(null);
-                      setInquiryToastMessage(
-                        `Inquiry ${target.referenceNumber} has been permanently deleted.`
-                      );
-                      setTimeout(() => setInquiryToastMessage(null), 3500);
-                    },
-                  });
-                }}
-                className="px-3.5 py-2 rounded-xl font-bold text-rose-600 hover:text-rose-700 hover:bg-rose-50 text-xs flex items-center gap-1.5 cursor-pointer border border-rose-200 transition-colors"
-              >
-                <Trash2 className="w-3.5 h-3.5 text-rose-600" />
-                <span>Delete This Inquiry</span>
-              </button>
+              {canDeleteRecords ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = selectedInquiryDetail;
+                    setConfirmAction({
+                      title: 'Delete Admission Inquiry',
+                      message: `Permanently delete inquiry ${target.referenceNumber} for ${target.fullName}?`,
+                      confirmLabel: 'Delete Inquiry',
+                      onConfirm: async () => {
+                        await deleteInquiry(target.id);
+                        setSelectedInquiryDetail(null);
+                        setInquiryToastMessage(
+                          `Inquiry ${target.referenceNumber} has been permanently deleted.`
+                        );
+                        setTimeout(() => setInquiryToastMessage(null), 3500);
+                      },
+                    });
+                  }}
+                  className="px-3.5 py-2 rounded-xl font-bold text-rose-600 hover:text-rose-700 hover:bg-rose-50 text-xs flex items-center gap-1.5 cursor-pointer border border-rose-200 transition-colors"
+                >
+                  <Trash2 className="w-3.5 h-3.5 text-rose-600" />
+                  <span>Delete This Inquiry</span>
+                </button>
+              ) : (
+                <div />
+              )}
 
               <button
                 onClick={() => setSelectedInquiryDetail(null)}
@@ -2758,8 +3007,9 @@ export const AdminDashboardPage: React.FC = () => {
       )}
 
       {/* TAB: REGISTERED STUDENTS (MOCK EXAMINATIONS) */}
-      {activeTab === 'registered-students' && (
+      {activeTab === 'registered-students' && canViewRegisteredStudents && (
         <div className="space-y-6 animate-fadeIn">
+          {renderReadOnlyBanner('Registered Students & Exam Shifts')}
           {/* Top Status & Shift Controller Action Header */}
           <div className="bg-white p-5 sm:p-6 rounded-3xl border border-slate-200 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
             <div>
@@ -2796,51 +3046,55 @@ export const AdminDashboardPage: React.FC = () => {
                 <span>{isRefreshingRegistrations ? 'Syncing...' : 'Sync / Refresh'}</span>
               </button>
 
-              <button
-                type="button"
-                onClick={handleOpenAddShift}
-                className="px-3.5 py-2.5 rounded-xl text-xs font-bold text-slate-900 bg-amber-400 hover:bg-amber-300 transition-colors flex items-center gap-1.5 cursor-pointer shadow-xs"
-              >
-                <Clock className="w-3.5 h-3.5 text-slate-950" />
-                <span>+ Fix / Add Exam Shift Time</span>
-              </button>
+              {canCreateAndEdit && (
+                <button
+                  type="button"
+                  onClick={handleOpenAddShift}
+                  className="px-3.5 py-2.5 rounded-xl text-xs font-bold text-slate-900 bg-amber-400 hover:bg-amber-300 transition-colors flex items-center gap-1.5 cursor-pointer shadow-xs"
+                >
+                  <Clock className="w-3.5 h-3.5 text-slate-950" />
+                  <span>+ Fix / Add Exam Shift Time</span>
+                </button>
+              )}
 
-              <button
-                type="button"
-                onClick={() => {
-                  const headers = ['Ref Number', 'Name', 'Phone', 'Email', 'Course', 'Semester/Year', 'Assigned Batch', 'Subjects', 'Exam Shift', 'Mode', 'Status', 'Date'];
-                  const rows = mockTestRegistrations.map((r) => [
-                    r.referenceNumber,
-                    r.fullName,
-                    r.phone,
-                    r.email,
-                    r.courseName,
-                    r.semesterOrYear || '',
-                    r.batchName || 'Unassigned',
-                    (r.enrolledSubjects || []).join('; '),
-                    r.shift || '',
-                    r.preferredMode || '',
-                    r.status,
-                    r.createdAt,
-                  ]);
-                  const csvContent =
-                    'data:text/csv;charset=utf-8,' +
-                    [headers.join(','), ...rows.map((e) => e.map((x) => `"${(x || '').replace(/"/g, '""')}"`).join(','))].join('\n');
-                  const encodedUri = encodeURI(csvContent);
-                  const link = document.createElement('a');
-                  link.setAttribute('href', encodedUri);
-                  link.setAttribute('download', `mock_exam_registered_students_${Date.now()}.csv`);
-                  document.body.appendChild(link);
-                  link.click();
-                  document.body.removeChild(link);
-                }}
-                className="px-3.5 py-2.5 rounded-xl text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-200 transition-colors flex items-center gap-1.5 cursor-pointer"
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span>Export CSV</span>
-              </button>
+              {canExportCsv && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const headers = ['Ref Number', 'Name', 'Phone', 'Email', 'Course', 'Semester/Year', 'Assigned Batch', 'Subjects', 'Exam Shift', 'Mode', 'Status', 'Date'];
+                    const rows = mockTestRegistrations.map((r) => [
+                      r.referenceNumber,
+                      r.fullName,
+                      r.phone,
+                      r.email,
+                      r.courseName,
+                      r.semesterOrYear || '',
+                      r.batchName || 'Unassigned',
+                      (r.enrolledSubjects || []).join('; '),
+                      r.shift || '',
+                      r.preferredMode || '',
+                      r.status,
+                      r.createdAt,
+                    ]);
+                    const csvContent =
+                      'data:text/csv;charset=utf-8,' +
+                      [headers.join(','), ...rows.map((e) => e.map((x) => `"${(x || '').replace(/"/g, '""')}"`).join(','))].join('\n');
+                    const encodedUri = encodeURI(csvContent);
+                    const link = document.createElement('a');
+                    link.setAttribute('href', encodedUri);
+                    link.setAttribute('download', `mock_exam_registered_students_${Date.now()}.csv`);
+                    document.body.appendChild(link);
+                    link.click();
+                    document.body.removeChild(link);
+                  }}
+                  className="px-3.5 py-2.5 rounded-xl text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-200 transition-colors flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Export CSV</span>
+                </button>
+              )}
 
-              {mockTestRegistrations.length > 0 && (
+              {canDeleteRecords && mockTestRegistrations.length > 0 && (
                 <button
                   type="button"
                   onClick={() => {
@@ -2894,14 +3148,16 @@ export const AdminDashboardPage: React.FC = () => {
                 </p>
               </div>
 
-              <button
-                type="button"
-                onClick={handleOpenAddShift}
-                className="px-3 py-1.5 rounded-xl text-xs font-bold bg-white/20 hover:bg-white/30 text-white transition-colors flex items-center gap-1.5 self-start sm:self-auto cursor-pointer"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>New Shift Slot</span>
-              </button>
+              {canCreateAndEdit && (
+                <button
+                  type="button"
+                  onClick={handleOpenAddShift}
+                  className="px-3 py-1.5 rounded-xl text-xs font-bold bg-white/20 hover:bg-white/30 text-white transition-colors flex items-center gap-1.5 self-start sm:self-auto cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>New Shift Slot</span>
+                </button>
+              )}
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-1">
@@ -2946,30 +3202,36 @@ export const AdminDashboardPage: React.FC = () => {
                     </div>
 
                     <div className="flex items-center gap-1 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => handleToggleShiftStatus(shift.id)}
-                        className="p-1 rounded text-white/70 hover:text-white hover:bg-white/20 text-[10px] font-bold"
-                        title={shift.isActive ? 'Pause Shift' : 'Activate Shift'}
-                      >
-                        {shift.isActive ? 'Disable' : 'Enable'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleOpenEditShift(shift)}
-                        className="p-1 rounded text-white/70 hover:text-white hover:bg-white/20"
-                        title="Edit Shift"
-                      >
-                        <Edit2 className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteShift(shift.id, shift.shiftName)}
-                        className="p-1 rounded text-rose-300 hover:text-rose-100 hover:bg-rose-500/20"
-                        title="Delete Shift"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                      {canEditShifts && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => handleToggleShiftStatus(shift.id)}
+                            className="p-1 rounded text-white/70 hover:text-white hover:bg-white/20 text-[10px] font-bold"
+                            title={shift.isActive ? 'Pause Shift' : 'Activate Shift'}
+                          >
+                            {shift.isActive ? 'Disable' : 'Enable'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleOpenEditShift(shift)}
+                            className="p-1 rounded text-white/70 hover:text-white hover:bg-white/20"
+                            title="Edit Shift"
+                          >
+                            <Edit2 className="w-3.5 h-3.5" />
+                          </button>
+                        </>
+                      )}
+                      {canDeleteShifts && (
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteShift(shift.id, shift.shiftName)}
+                          className="p-1 rounded text-rose-300 hover:text-rose-100 hover:bg-rose-500/20"
+                          title="Delete Shift"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -3159,7 +3421,9 @@ export const AdminDashboardPage: React.FC = () => {
                                 <div className="flex items-center gap-1.5">
                                   <select
                                     value={resolved.batchId}
+                                    disabled={!canCreateAndEdit}
                                     onChange={(e) => {
+                                      if (!canCreateAndEdit) return;
                                       const chosenId = e.target.value;
                                       if (chosenId === '__create_new__') {
                                         setEditingGroup(null);
@@ -3187,7 +3451,9 @@ export const AdminDashboardPage: React.FC = () => {
                                         setRegStudentToast
                                       );
                                     }}
-                                    className={`text-[11px] font-bold px-2 py-1 rounded-lg border max-w-[190px] focus:outline-none cursor-pointer ${
+                                    className={`text-[11px] font-bold px-2 py-1 rounded-lg border max-w-[190px] focus:outline-none disabled:opacity-65 disabled:cursor-not-allowed ${
+                                      canCreateAndEdit ? 'cursor-pointer' : ''
+                                    } ${
                                       resolved.batchId
                                         ? 'bg-indigo-50 text-indigo-900 border-indigo-200'
                                         : 'bg-slate-50 text-slate-600 border-slate-200'
@@ -3238,7 +3504,9 @@ export const AdminDashboardPage: React.FC = () => {
                           <td className="py-3.5 px-4">
                             <select
                               value={reg.status}
+                              disabled={!canCreateAndEdit}
                               onChange={(e) => {
+                                if (!canCreateAndEdit) return;
                                 updateMockTestRegistrationStatus(
                                   reg.id,
                                   e.target.value as MockTestRegistration['status']
@@ -3246,7 +3514,9 @@ export const AdminDashboardPage: React.FC = () => {
                                 setRegStudentToast(`Updated status for ${reg.fullName} to "${e.target.value}".`);
                                 setTimeout(() => setRegStudentToast(null), 3000);
                               }}
-                              className={`text-[11px] font-bold px-2.5 py-1 rounded-lg border focus:outline-none cursor-pointer ${
+                              className={`text-[11px] font-bold px-2.5 py-1 rounded-lg border focus:outline-none disabled:opacity-65 disabled:cursor-not-allowed ${
+                                canCreateAndEdit ? 'cursor-pointer' : ''
+                              } ${
                                 reg.status === 'Confirmed'
                                   ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
                                   : reg.status === 'Attended'
@@ -3279,25 +3549,27 @@ export const AdminDashboardPage: React.FC = () => {
                                   <MessageCircle className="w-4 h-4" />
                                 </a>
                               )}
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setConfirmAction({
-                                    title: 'Delete Student Registration',
-                                    message: `Permanently delete registration for ${reg.fullName} (${reg.referenceNumber})?`,
-                                    confirmLabel: 'Delete',
-                                    onConfirm: () => {
-                                      deleteMockTestRegistration(reg.id);
-                                      setRegStudentToast(`Deleted registration for ${reg.fullName}.`);
-                                      setTimeout(() => setRegStudentToast(null), 3000);
-                                    },
-                                  });
-                                }}
-                                className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
-                                title="Delete Registration"
-                              >
-                                <Trash2 className="w-4 h-4" />
-                              </button>
+                              {canDeleteRecords && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setConfirmAction({
+                                      title: 'Delete Student Registration',
+                                      message: `Permanently delete registration for ${reg.fullName} (${reg.referenceNumber})?`,
+                                      confirmLabel: 'Delete',
+                                      onConfirm: () => {
+                                        deleteMockTestRegistration(reg.id);
+                                        setRegStudentToast(`Deleted registration for ${reg.fullName}.`);
+                                        setTimeout(() => setRegStudentToast(null), 3000);
+                                      },
+                                    });
+                                  }}
+                                  className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
+                                  title="Delete Registration"
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              )}
                             </div>
                           </td>
                         </tr>
@@ -3312,7 +3584,7 @@ export const AdminDashboardPage: React.FC = () => {
       )}
 
       {/* TAB 3: COURSE MANAGEMENT */}
-      {activeTab === 'courses' && (() => {
+      {activeTab === 'courses' && canViewCourses && (() => {
         const missingDefaultsCount = INITIAL_COURSES.filter(
           (ic) => !courses.some((c) => c.slug === ic.slug || c.id === ic.id)
         ).length;
@@ -3323,6 +3595,7 @@ export const AdminDashboardPage: React.FC = () => {
 
         return (
         <div className="space-y-6 animate-fadeIn">
+          {renderReadOnlyBanner('Courses & Syllabus Directory')}
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <h3 className="text-base font-bold text-[#12315A]">Academic Courses Directory</h3>
@@ -3331,7 +3604,7 @@ export const AdminDashboardPage: React.FC = () => {
               </p>
             </div>
             <div className="flex items-center gap-2 flex-wrap">
-              {canRestoreDefaults && (
+              {canCreateAndEdit && canRestoreDefaults && (
                 <button
                   type="button"
                   onClick={() => {
@@ -3345,7 +3618,7 @@ export const AdminDashboardPage: React.FC = () => {
                   </span>
                 </button>
               )}
-              {courses.length > 0 && (
+              {canDeleteRecords && courses.length > 0 && (
                 <button
                   type="button"
                   onClick={() => {
@@ -3362,16 +3635,18 @@ export const AdminDashboardPage: React.FC = () => {
                   <span>Delete All ({courses.length})</span>
                 </button>
               )}
-              <button
-                onClick={() => {
-                  setEditingCourse(null);
-                  setIsCourseModalOpen(true);
-                }}
-                className="flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold text-white bg-[#12315A] hover:bg-blue-900 shadow cursor-pointer"
-              >
-                <Plus className="w-4 h-4" />
-                <span>Add New Course</span>
-              </button>
+              {canCreateAndEdit && (
+                <button
+                  onClick={() => {
+                    setEditingCourse(null);
+                    setIsCourseModalOpen(true);
+                  }}
+                  className="flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold text-white bg-[#12315A] hover:bg-blue-900 shadow cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>Add New Course</span>
+                </button>
+              )}
             </div>
           </div>
 
@@ -3380,18 +3655,22 @@ export const AdminDashboardPage: React.FC = () => {
               <BookOpen className="w-10 h-10 text-slate-400 mx-auto" />
               <h4 className="text-sm font-bold text-[#12315A]">No Academic Courses Listed</h4>
               <p className="text-xs text-slate-500">
-                Click &quot;Restore All Default Courses&quot; to bring back all {INITIAL_COURSES.length} programs, or add a new custom course.
+                {canCreateAndEdit
+                  ? `Click "Restore All Default Courses" to bring back all ${INITIAL_COURSES.length} programs, or add a new custom course.`
+                  : 'No academic courses are currently listed.'}
               </p>
-              <div className="pt-1 flex items-center justify-center gap-2 flex-wrap">
-                <button
-                  type="button"
-                  onClick={() => restoreDefaultCourses()}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 shadow-sm cursor-pointer"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                  <span>Restore All {INITIAL_COURSES.length} Default Courses</span>
-                </button>
-              </div>
+              {canCreateAndEdit && (
+                <div className="pt-1 flex items-center justify-center gap-2 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={() => restoreDefaultCourses()}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 shadow-sm cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>Restore All {INITIAL_COURSES.length} Default Courses</span>
+                  </button>
+                </div>
+              )}
             </div>
           ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
@@ -3407,14 +3686,24 @@ export const AdminDashboardPage: React.FC = () => {
                         {c.board}
                       </span>
                     </div>
-                    <button
-                      onClick={() => togglePublishCourse(c.id)}
-                      className={`text-[10px] font-bold px-2 py-0.5 rounded ${
-                        c.published ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-600'
-                      }`}
-                    >
-                      {c.published ? 'Published' : 'Draft'}
-                    </button>
+                    {canCreateAndEdit ? (
+                      <button
+                        onClick={() => togglePublishCourse(c.id)}
+                        className={`text-[10px] font-bold px-2 py-0.5 rounded cursor-pointer ${
+                          c.published ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-600'
+                        }`}
+                      >
+                        {c.published ? 'Published' : 'Draft'}
+                      </button>
+                    ) : (
+                      <span
+                        className={`text-[10px] font-bold px-2 py-0.5 rounded ${
+                          c.published ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-600'
+                        }`}
+                      >
+                        {c.published ? 'Published' : 'Draft'}
+                      </span>
+                    )}
                   </div>
                   <h4 className="font-bold text-slate-900 text-sm">{c.title}</h4>
                   {c.syllabusVersion && (
@@ -3433,30 +3722,34 @@ export const AdminDashboardPage: React.FC = () => {
                     View Page &rarr;
                   </Link>
                   <div className="flex items-center gap-2">
-                    <button
-                      onClick={() => {
-                        setEditingCourse(c);
-                        setIsCourseModalOpen(true);
-                      }}
-                      className="p-1.5 rounded-lg text-slate-600 hover:text-blue-700 hover:bg-slate-100"
-                      title="Edit Course"
-                    >
-                      <Edit2 className="w-4 h-4" />
-                    </button>
-                    <button
-                      onClick={() => {
-                        setConfirmAction({
-                          title: 'Delete Course',
-                          message: `Are you sure you want to permanently delete "${c.title}"?`,
-                          confirmLabel: 'Delete Course',
-                          onConfirm: () => deleteCourse(c.id),
-                        });
-                      }}
-                      className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
-                      title="Delete Course"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
+                    {canCreateAndEdit && (
+                      <button
+                        onClick={() => {
+                          setEditingCourse(c);
+                          setIsCourseModalOpen(true);
+                        }}
+                        className="p-1.5 rounded-lg text-slate-600 hover:text-blue-700 hover:bg-slate-100"
+                        title="Edit Course"
+                      >
+                        <Edit2 className="w-4 h-4" />
+                      </button>
+                    )}
+                    {canDeleteRecords && (
+                      <button
+                        onClick={() => {
+                          setConfirmAction({
+                            title: 'Delete Course',
+                            message: `Are you sure you want to permanently delete "${c.title}"?`,
+                            confirmLabel: 'Delete Course',
+                            onConfirm: () => deleteCourse(c.id),
+                          });
+                        }}
+                        className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                        title="Delete Course"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    )}
                   </div>
                 </div>
               </div>
@@ -3468,7 +3761,7 @@ export const AdminDashboardPage: React.FC = () => {
       })()}
 
       {/* Course Modal */}
-      {isCourseModalOpen && (
+      {isCourseModalOpen && canViewCourses && canCreateAndEdit && (
         <CourseEditModal
           course={editingCourse}
           onClose={() => setIsCourseModalOpen(false)}
@@ -3484,8 +3777,9 @@ export const AdminDashboardPage: React.FC = () => {
       )}
 
       {/* TAB: STUDENT GROUPS & IMMEDIATE COMMUNICATION */}
-      {activeTab === 'groups' && (
+      {activeTab === 'groups' && canViewBatches && (
         <div className="space-y-6 animate-fadeIn">
+          {renderReadOnlyBanner('Batches & Student Groups')}
           {groupToastMessage && (
             <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-300 text-emerald-950 text-xs font-bold flex items-center justify-between shadow-xs">
               <div className="flex items-center gap-2">
@@ -3518,7 +3812,7 @@ export const AdminDashboardPage: React.FC = () => {
             </div>
 
             <div className="flex items-center gap-2 flex-wrap shrink-0">
-              {studentGroups.length > 0 && (
+              {canDeleteRecords && studentGroups.length > 0 && (
                 <button
                   type="button"
                   onClick={() => {
@@ -3539,16 +3833,18 @@ export const AdminDashboardPage: React.FC = () => {
                   <span>Delete All ({studentGroups.length})</span>
                 </button>
               )}
-              <button
-                onClick={() => {
-                  setEditingGroup(null);
-                  setIsGroupModalOpen(true);
-                }}
-                className="flex items-center gap-1.5 px-4 py-2.5 rounded-xl text-xs font-bold text-white bg-[#12315A] hover:bg-blue-900 shadow transition-colors shrink-0 cursor-pointer"
-              >
-                <Plus className="w-4 h-4 text-amber-400" />
-                <span>Create New Batch / Group</span>
-              </button>
+              {canCreateAndEdit && (
+                <button
+                  onClick={() => {
+                    setEditingGroup(null);
+                    setIsGroupModalOpen(true);
+                  }}
+                  className="flex items-center gap-1.5 px-4 py-2.5 rounded-xl text-xs font-bold text-white bg-[#12315A] hover:bg-blue-900 shadow transition-colors shrink-0 cursor-pointer"
+                >
+                  <Plus className="w-4 h-4 text-amber-400" />
+                  <span>Create New Batch / Group</span>
+                </button>
+              )}
             </div>
           </div>
 
@@ -3655,15 +3951,17 @@ export const AdminDashboardPage: React.FC = () => {
                   <p className="text-xs text-slate-500 max-w-sm mx-auto">
                     No cohort matches your active search or filter. Create a new group to begin organizing enrolled students.
                   </p>
-                  <button
-                    onClick={() => {
-                      setEditingGroup(null);
-                      setIsGroupModalOpen(true);
-                    }}
-                    className="px-4 py-2 rounded-xl text-xs font-bold text-white bg-[#12315A]"
-                  >
-                    Create First Group
-                  </button>
+                  {canCreateAndEdit && (
+                    <button
+                      onClick={() => {
+                        setEditingGroup(null);
+                        setIsGroupModalOpen(true);
+                      }}
+                      className="px-4 py-2 rounded-xl text-xs font-bold text-white bg-[#12315A]"
+                    >
+                      Create First Group
+                    </button>
+                  )}
                 </div>
               );
             }
@@ -3835,15 +4133,17 @@ export const AdminDashboardPage: React.FC = () => {
 
                     {/* Action Buttons */}
                     <div className="pt-3 border-t border-slate-100 space-y-2">
-                      <div className="grid grid-cols-2 gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setSelectedGroupForBroadcast(g)}
-                          className="px-3 py-2 rounded-xl text-xs font-bold text-white bg-blue-700 hover:bg-blue-800 shadow transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
-                        >
-                          <Send className="w-3.5 h-3.5 text-amber-300" />
-                          <span>Broadcast Notice</span>
-                        </button>
+                      <div className={`grid ${canCreateAndEdit ? 'grid-cols-2' : 'grid-cols-1'} gap-2`}>
+                        {canCreateAndEdit && (
+                          <button
+                            type="button"
+                            onClick={() => setSelectedGroupForBroadcast(g)}
+                            className="px-3 py-2 rounded-xl text-xs font-bold text-white bg-blue-700 hover:bg-blue-800 shadow transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
+                          >
+                            <Send className="w-3.5 h-3.5 text-amber-300" />
+                            <span>Broadcast Notice</span>
+                          </button>
+                        )}
 
                         <button
                           type="button"
@@ -3851,43 +4151,49 @@ export const AdminDashboardPage: React.FC = () => {
                           className="px-3 py-2 rounded-xl text-xs font-bold text-slate-800 bg-slate-100 hover:bg-slate-200 transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
                         >
                           <Users className="w-3.5 h-3.5 text-blue-600" />
-                          <span>Manage Students ({g.members?.length || 0})</span>
+                          <span>
+                            {canCreateAndEdit ? 'Manage Students' : 'View Roster'} ({g.members?.length || 0})
+                          </span>
                         </button>
                       </div>
 
                       <div className="flex items-center justify-between text-xs pt-1 text-slate-400">
                         <span className="text-[11px]">Created {g.createdAt}</span>
                         <div className="flex items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setEditingGroup(g);
-                              setIsGroupModalOpen(true);
-                            }}
-                            className="p-1.5 rounded-lg text-slate-600 hover:text-blue-700 hover:bg-slate-100"
-                            title="Edit Group"
-                          >
-                            <Edit2 className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setConfirmAction({
-                                title: 'Delete Student Group',
-                                message: `Are you sure you want to permanently delete group "${g.title || g.name}"?`,
-                                confirmLabel: 'Delete Group',
-                                onConfirm: () => {
-                                  deleteStudentGroup(g.id);
-                                  setGroupToastMessage(`Group "${g.title || g.name}" deleted.`);
-                                  setTimeout(() => setGroupToastMessage(null), 3000);
-                                },
-                              });
-                            }}
-                            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
-                            title="Delete Group"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          {canCreateAndEdit && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingGroup(g);
+                                setIsGroupModalOpen(true);
+                              }}
+                              className="p-1.5 rounded-lg text-slate-600 hover:text-blue-700 hover:bg-slate-100"
+                              title="Edit Group"
+                            >
+                              <Edit2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                          {canDeleteRecords && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setConfirmAction({
+                                  title: 'Delete Student Group',
+                                  message: `Are you sure you want to permanently delete group "${g.title || g.name}"?`,
+                                  confirmLabel: 'Delete Group',
+                                  onConfirm: () => {
+                                    deleteStudentGroup(g.id);
+                                    setGroupToastMessage(`Group "${g.title || g.name}" deleted.`);
+                                    setTimeout(() => setGroupToastMessage(null), 3000);
+                                  },
+                                });
+                              }}
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                              title="Delete Group"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                         </div>
                       </div>
                     </div>
@@ -3900,7 +4206,14 @@ export const AdminDashboardPage: React.FC = () => {
       )}
 
       {/* Group Create/Edit Modal */}
-      {isGroupModalOpen && (
+      {isGroupModalOpen &&
+        canCreateAndEdit &&
+        (canViewBatches ||
+          canViewInquiries ||
+          canViewRegisteredStudents ||
+          canViewMockTests ||
+          canViewNotices ||
+          canViewMaterials) && (
         <GroupEditModal
           key={editingGroup?.id || quickCreateBatchConfig?.defaultCourseSlug || 'new-batch'}
           group={editingGroup}
@@ -3930,7 +4243,7 @@ export const AdminDashboardPage: React.FC = () => {
       )}
 
       {/* Group Immediate Broadcast Notice Modal */}
-      {selectedGroupForBroadcast && (
+      {selectedGroupForBroadcast && canViewBatches && canCreateAndEdit && (
         <GroupBroadcastModal
           group={studentGroups.find((g) => g.id === selectedGroupForBroadcast.id) || selectedGroupForBroadcast}
           onClose={() => setSelectedGroupForBroadcast(null)}
@@ -3944,13 +4257,15 @@ export const AdminDashboardPage: React.FC = () => {
       )}
 
       {/* Group Members Management Modal */}
-      {selectedGroupForMembers && (
+      {selectedGroupForMembers && canViewBatches && (
         <GroupMembersModal
           group={studentGroups.find((g) => g.id === selectedGroupForMembers.id) || selectedGroupForMembers}
           allGroups={studentGroups}
           inquiries={inquiries}
           mockRegistrations={mockTestRegistrations}
           courses={courses}
+          canEdit={canCreateAndEdit}
+          canDelete={canDeleteRecords}
           onClose={() => setSelectedGroupForMembers(null)}
           onAddMember={(groupId, member) => {
             addMemberToGroup(groupId, member);
@@ -3975,15 +4290,16 @@ export const AdminDashboardPage: React.FC = () => {
       )}
 
       {/* TAB 4: TEACHER MANAGEMENT */}
-      {activeTab === 'teachers' && (
+      {activeTab === 'teachers' && canViewTeachers && (
         <div className="space-y-6 animate-fadeIn">
+          {renderReadOnlyBanner('Faculty & Teachers Directory')}
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <h3 className="text-base font-bold text-[#12315A]">Faculty & Instructor Directory</h3>
               <p className="text-xs text-slate-400">Add, edit, or customize teacher profiles</p>
             </div>
             <div className="flex items-center gap-2 flex-wrap">
-              {teachers.length > 0 && (
+              {canDeleteRecords && teachers.length > 0 && (
                 <button
                   type="button"
                   onClick={() => {
@@ -4000,16 +4316,18 @@ export const AdminDashboardPage: React.FC = () => {
                   <span>Delete All ({teachers.length})</span>
                 </button>
               )}
-              <button
-                onClick={() => {
-                  setEditingTeacher(null);
-                  setIsTeacherModalOpen(true);
-                }}
-                className="flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold text-white bg-[#12315A] hover:bg-blue-900 shadow cursor-pointer"
-              >
-                <Plus className="w-4 h-4" />
-                <span>Add Faculty Member</span>
-              </button>
+              {canCreateAndEdit && (
+                <button
+                  onClick={() => {
+                    setEditingTeacher(null);
+                    setIsTeacherModalOpen(true);
+                  }}
+                  className="flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold text-white bg-[#12315A] hover:bg-blue-900 shadow cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>Add Faculty Member</span>
+                </button>
+              )}
             </div>
           </div>
 
@@ -4017,7 +4335,11 @@ export const AdminDashboardPage: React.FC = () => {
             <div className="bg-white p-10 rounded-3xl border border-dashed border-slate-300 text-center space-y-2">
               <Users className="w-10 h-10 text-slate-400 mx-auto" />
               <h4 className="text-sm font-bold text-[#12315A]">No Faculty Profiles Listed</h4>
-              <p className="text-xs text-slate-500">Click Add Faculty Member above to add instructors.</p>
+              <p className="text-xs text-slate-500">
+                {canCreateAndEdit
+                  ? 'Click Add Faculty Member above to add instructors.'
+                  : 'No faculty members are currently listed.'}
+              </p>
             </div>
           ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
@@ -4027,34 +4349,42 @@ export const AdminDashboardPage: React.FC = () => {
                 className="bg-white p-5 rounded-3xl border border-slate-200 shadow-sm space-y-4 flex flex-col justify-between"
               >
                 <div className="flex items-start gap-3.5">
-                  <label
-                    className="relative group shrink-0 cursor-pointer block"
-                    title="Click to change photo from hard drive"
-                  >
+                  {canCreateAndEdit ? (
+                    <label
+                      className="relative group shrink-0 cursor-pointer block"
+                      title="Click to change photo from hard drive"
+                    >
+                      <img
+                        src={t.avatarUrl}
+                        alt={t.name}
+                        className="w-14 h-14 rounded-2xl object-cover shrink-0 border border-slate-200 group-hover:opacity-75 transition-opacity"
+                      />
+                      <span className="absolute inset-0 bg-slate-950/60 rounded-2xl opacity-0 group-hover:opacity-100 flex flex-col items-center justify-center text-white text-[9px] font-bold transition-opacity">
+                        <Camera className="w-3.5 h-3.5 text-amber-400" />
+                        <span>Change</span>
+                      </span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        className="hidden"
+                        onChange={async (e) => {
+                          const file = e.target.files?.[0];
+                          if (file) {
+                            const dataUrl = await compressFacultyPhoto(file);
+                            if (dataUrl) {
+                              updateTeacher(t.id, { avatarUrl: dataUrl });
+                            }
+                          }
+                        }}
+                      />
+                    </label>
+                  ) : (
                     <img
                       src={t.avatarUrl}
                       alt={t.name}
-                      className="w-14 h-14 rounded-2xl object-cover shrink-0 border border-slate-200 group-hover:opacity-75 transition-opacity"
+                      className="w-14 h-14 rounded-2xl object-cover shrink-0 border border-slate-200"
                     />
-                    <span className="absolute inset-0 bg-slate-950/60 rounded-2xl opacity-0 group-hover:opacity-100 flex flex-col items-center justify-center text-white text-[9px] font-bold transition-opacity">
-                      <Camera className="w-3.5 h-3.5 text-amber-400" />
-                      <span>Change</span>
-                    </span>
-                    <input
-                      type="file"
-                      accept="image/*"
-                      className="hidden"
-                      onChange={async (e) => {
-                        const file = e.target.files?.[0];
-                        if (file) {
-                          const dataUrl = await compressFacultyPhoto(file);
-                          if (dataUrl) {
-                            updateTeacher(t.id, { avatarUrl: dataUrl });
-                          }
-                        }
-                      }}
-                    />
-                  </label>
+                  )}
                   <div className="min-w-0">
                     <h4 className="font-bold text-slate-900 text-sm truncate">{t.name}</h4>
                     <p className="text-xs text-blue-700 font-semibold">{t.designation}</p>
@@ -4071,28 +4401,32 @@ export const AdminDashboardPage: React.FC = () => {
                     {t.assignedCourseSlugs.length} Assigned Program(s)
                   </span>
                   <div className="flex items-center gap-2">
-                    <button
-                      onClick={() => {
-                        setEditingTeacher(t);
-                        setIsTeacherModalOpen(true);
-                      }}
-                      className="p-1.5 rounded-lg text-slate-600 hover:text-blue-700 hover:bg-slate-100"
-                    >
-                      <Edit2 className="w-4 h-4" />
-                    </button>
-                    <button
-                      onClick={() => {
-                        setConfirmAction({
-                          title: 'Delete Faculty Profile',
-                          message: `Remove teacher profile for ${t.name}?`,
-                          confirmLabel: 'Remove',
-                          onConfirm: () => deleteTeacher(t.id),
-                        });
-                      }}
-                      className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
+                    {canCreateAndEdit && (
+                      <button
+                        onClick={() => {
+                          setEditingTeacher(t);
+                          setIsTeacherModalOpen(true);
+                        }}
+                        className="p-1.5 rounded-lg text-slate-600 hover:text-blue-700 hover:bg-slate-100"
+                      >
+                        <Edit2 className="w-4 h-4" />
+                      </button>
+                    )}
+                    {canDeleteRecords && (
+                      <button
+                        onClick={() => {
+                          setConfirmAction({
+                            title: 'Delete Faculty Profile',
+                            message: `Remove teacher profile for ${t.name}?`,
+                            confirmLabel: 'Remove',
+                            onConfirm: () => deleteTeacher(t.id),
+                          });
+                        }}
+                        className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    )}
                   </div>
                 </div>
               </div>
@@ -4103,7 +4437,7 @@ export const AdminDashboardPage: React.FC = () => {
       )}
 
       {/* Teacher Modal */}
-      {isTeacherModalOpen && (
+      {isTeacherModalOpen && canViewTeachers && canCreateAndEdit && (
         <TeacherEditModal
           teacher={editingTeacher}
           onClose={() => setIsTeacherModalOpen(false)}
@@ -4119,8 +4453,9 @@ export const AdminDashboardPage: React.FC = () => {
       )}
 
       {/* TAB 5: NOTICE MANAGEMENT */}
-      {activeTab === 'notices' && (
+      {activeTab === 'notices' && canViewNotices && (
         <div className="space-y-6 animate-fadeIn">
+          {renderReadOnlyBanner('Notices & Announcements')}
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <h3 className="text-base font-bold text-[#12315A]">Public Notice Board Announcements</h3>
@@ -4137,7 +4472,7 @@ export const AdminDashboardPage: React.FC = () => {
                   <span>Date: {dateSortOrder === 'desc' ? 'Newest First' : 'Oldest First'}</span>
                 </button>
               )}
-              {notices.length > 0 && (
+              {canDeleteRecords && notices.length > 0 && (
                 <button
                   type="button"
                   onClick={() => {
@@ -4154,16 +4489,18 @@ export const AdminDashboardPage: React.FC = () => {
                   <span>Delete All ({notices.length})</span>
                 </button>
               )}
-              <button
-                onClick={() => {
-                  setEditingNotice(null);
-                  setIsNoticeModalOpen(true);
-                }}
-                className="flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold text-white bg-[#12315A] hover:bg-blue-900 shadow cursor-pointer"
-              >
-                <Plus className="w-4 h-4" />
-                <span>Create Announcement</span>
-              </button>
+              {canCreateAndEdit && (
+                <button
+                  onClick={() => {
+                    setEditingNotice(null);
+                    setIsNoticeModalOpen(true);
+                  }}
+                  className="flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold text-white bg-[#12315A] hover:bg-blue-900 shadow cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>Create Announcement</span>
+                </button>
+              )}
             </div>
           </div>
 
@@ -4171,7 +4508,11 @@ export const AdminDashboardPage: React.FC = () => {
             <div className="bg-white p-10 rounded-3xl border border-dashed border-slate-300 text-center space-y-2">
               <Bell className="w-10 h-10 text-slate-400 mx-auto" />
               <h4 className="text-sm font-bold text-[#12315A]">No Announcements Published</h4>
-              <p className="text-xs text-slate-500">Click Create Announcement above to post a notice.</p>
+              <p className="text-xs text-slate-500">
+                {canCreateAndEdit
+                  ? 'Click Create Announcement above to post a notice.'
+                  : 'No announcements have been published yet.'}
+              </p>
             </div>
           ) : (
           <div className="space-y-3">
@@ -4202,28 +4543,32 @@ export const AdminDashboardPage: React.FC = () => {
                 </div>
 
                 <div className="flex items-center gap-2 shrink-0">
-                  <button
-                    onClick={() => {
-                      setEditingNotice(n);
-                      setIsNoticeModalOpen(true);
-                    }}
-                    className="p-1.5 rounded-lg text-slate-600 hover:text-blue-700 hover:bg-slate-100"
-                  >
-                    <Edit2 className="w-4 h-4" />
-                  </button>
-                  <button
-                    onClick={() => {
-                      setConfirmAction({
-                        title: 'Delete Announcement',
-                        message: `Delete announcement: "${n.title}"?`,
-                        confirmLabel: 'Delete',
-                        onConfirm: () => deleteNotice(n.id),
-                      });
-                    }}
-                    className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
+                  {canCreateAndEdit && (
+                    <button
+                      onClick={() => {
+                        setEditingNotice(n);
+                        setIsNoticeModalOpen(true);
+                      }}
+                      className="p-1.5 rounded-lg text-slate-600 hover:text-blue-700 hover:bg-slate-100"
+                    >
+                      <Edit2 className="w-4 h-4" />
+                    </button>
+                  )}
+                  {canDeleteRecords && (
+                    <button
+                      onClick={() => {
+                        setConfirmAction({
+                          title: 'Delete Announcement',
+                          message: `Delete announcement: "${n.title}"?`,
+                          confirmLabel: 'Delete',
+                          onConfirm: () => deleteNotice(n.id),
+                        });
+                      }}
+                      className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  )}
                 </div>
               </div>
             ))}
@@ -4233,7 +4578,7 @@ export const AdminDashboardPage: React.FC = () => {
       )}
 
       {/* Notice Modal */}
-      {isNoticeModalOpen && (
+      {isNoticeModalOpen && canViewNotices && canCreateAndEdit && (
         <NoticeEditModal
           notice={editingNotice}
           studentGroups={studentGroups}
@@ -4255,8 +4600,9 @@ export const AdminDashboardPage: React.FC = () => {
       )}
 
       {/* TAB 6: STUDY MATERIAL MANAGEMENT */}
-      {activeTab === 'materials' && (
+      {activeTab === 'materials' && canViewMaterials && (
         <div className="space-y-6 animate-fadeIn">
+          {renderReadOnlyBanner('Study Materials & Lecture Videos')}
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <h3 className="text-base font-bold text-[#12315A]">Study Materials & Resource Repository</h3>
@@ -4288,7 +4634,7 @@ export const AdminDashboardPage: React.FC = () => {
                   <span>Date: {dateSortOrder === 'desc' ? 'Newest First' : 'Oldest First'}</span>
                 </button>
               )}
-              {studyMaterials.length > 0 && (
+              {canDeleteRecords && studyMaterials.length > 0 && (
                 <button
                   type="button"
                   onClick={() => {
@@ -4314,32 +4660,36 @@ export const AdminDashboardPage: React.FC = () => {
                 <RefreshCw className="w-3.5 h-3.5 text-blue-700" />
                 <span>Sync Cloud</span>
               </button>
-              <button
-                onClick={() => {
-                  setEditingMaterial(null);
-                  setMaterialModalDefaultType('Recorded Videos');
-                  setIsMaterialModalOpen(true);
-                }}
-                className="flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 shadow cursor-pointer"
-              >
-                <Video className="w-4 h-4" />
-                <span>Upload Video (View-Only)</span>
-              </button>
-              <button
-                onClick={() => {
-                  setEditingMaterial(null);
-                  setMaterialModalDefaultType('PDF Notes');
-                  setIsMaterialModalOpen(true);
-                }}
-                className="flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold text-white bg-[#12315A] hover:bg-blue-900 shadow cursor-pointer"
-              >
-                <Plus className="w-4 h-4" />
-                <span>Add Resource</span>
-              </button>
+              {canCreateAndEdit && (
+                <>
+                  <button
+                    onClick={() => {
+                      setEditingMaterial(null);
+                      setMaterialModalDefaultType('Recorded Videos');
+                      setIsMaterialModalOpen(true);
+                    }}
+                    className="flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 shadow cursor-pointer"
+                  >
+                    <Video className="w-4 h-4" />
+                    <span>Upload Video (View-Only)</span>
+                  </button>
+                  <button
+                    onClick={() => {
+                      setEditingMaterial(null);
+                      setMaterialModalDefaultType('PDF Notes');
+                      setIsMaterialModalOpen(true);
+                    }}
+                    className="flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold text-white bg-[#12315A] hover:bg-blue-900 shadow cursor-pointer"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>Add Resource</span>
+                  </button>
+                </>
+              )}
             </div>
           </div>
 
-          {storageBucketStatus && !storageBucketStatus.ready && (
+          {canCreateAndEdit && storageBucketStatus && !storageBucketStatus.ready && (
             <div className="p-4 rounded-2xl bg-amber-50 border border-amber-300 text-xs text-amber-950 space-y-2.5 shadow-xs">
               <div className="flex items-start gap-2.5">
                 <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
@@ -4396,32 +4746,34 @@ export const AdminDashboardPage: React.FC = () => {
                   Only resources uploaded by the administrator appear here and in the student portal. Upload view-only video lectures, PDF notes, Word documents, or past papers.
                 </p>
               </div>
-              <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEditingMaterial(null);
-                    setMaterialModalDefaultType('Recorded Videos');
-                    setIsMaterialModalOpen(true);
-                  }}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 shadow-xs cursor-pointer"
-                >
-                  <Video className="w-4 h-4" />
-                  <span>Upload Video (View-Only)</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEditingMaterial(null);
-                    setMaterialModalDefaultType('PDF Notes');
-                    setIsMaterialModalOpen(true);
-                  }}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold text-[#12315A] bg-slate-100 hover:bg-slate-200 cursor-pointer"
-                >
-                  <Plus className="w-4 h-4" />
-                  <span>Upload PDF / Document</span>
-                </button>
-              </div>
+              {canCreateAndEdit && (
+                <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingMaterial(null);
+                      setMaterialModalDefaultType('Recorded Videos');
+                      setIsMaterialModalOpen(true);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 shadow-xs cursor-pointer"
+                  >
+                    <Video className="w-4 h-4" />
+                    <span>Upload Video (View-Only)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingMaterial(null);
+                      setMaterialModalDefaultType('PDF Notes');
+                      setIsMaterialModalOpen(true);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold text-[#12315A] bg-slate-100 hover:bg-slate-200 cursor-pointer"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>Upload PDF / Document</span>
+                  </button>
+                </div>
+              )}
             </div>
           ) : (
             <div className="bg-white rounded-3xl border border-slate-200 shadow-sm divide-y divide-slate-100 overflow-hidden">
@@ -4525,31 +4877,35 @@ export const AdminDashboardPage: React.FC = () => {
                           <div className="space-y-1.5">
                             <div className="flex flex-wrap items-center gap-2 text-[11px] text-amber-800 font-semibold">
                               <span>This Browser Only ({displayFileName}) — Not synced for other student devices</span>
-                              <button
-                                type="button"
-                                disabled={Boolean(rowSyncProgress[m.id]?.text)}
-                                onClick={() => handleSyncMaterialRowToCloud(m)}
-                                className="px-2.5 py-1 rounded-lg bg-[#12315A] text-white font-bold hover:bg-blue-900 disabled:opacity-60 cursor-pointer inline-flex items-center gap-1"
-                              >
-                                <Cloud className="w-3 h-3" />
-                                <span>
-                                  {rowSyncProgress[m.id]?.text
-                                    ? `Syncing ${rowSyncProgress[m.id].percent}%...`
-                                    : 'Sync to Cloud Now ↑'}
-                                </span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setEditingMaterial(m);
-                                  setIsMaterialModalOpen(true);
-                                }}
-                                className="text-blue-700 font-bold hover:underline cursor-pointer"
-                              >
-                                Edit / Paste Link →
-                              </button>
+                              {canCreateAndEdit && (
+                                <>
+                                  <button
+                                    type="button"
+                                    disabled={Boolean(rowSyncProgress[m.id]?.text)}
+                                    onClick={() => handleSyncMaterialRowToCloud(m)}
+                                    className="px-2.5 py-1 rounded-lg bg-[#12315A] text-white font-bold hover:bg-blue-900 disabled:opacity-60 cursor-pointer inline-flex items-center gap-1"
+                                  >
+                                    <Cloud className="w-3 h-3" />
+                                    <span>
+                                      {rowSyncProgress[m.id]?.text
+                                        ? `Syncing ${rowSyncProgress[m.id].percent}%...`
+                                        : 'Sync to Cloud Now ↑'}
+                                    </span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingMaterial(m);
+                                      setIsMaterialModalOpen(true);
+                                    }}
+                                    className="text-blue-700 font-bold hover:underline cursor-pointer"
+                                  >
+                                    Edit / Paste Link →
+                                  </button>
+                                </>
+                              )}
                             </div>
-                            {rowSyncProgress[m.id]?.error && (
+                            {canCreateAndEdit && rowSyncProgress[m.id]?.error && (
                               <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-[11px] text-rose-900 space-y-2">
                                 <p className="font-semibold leading-relaxed">
                                   {rowSyncProgress[m.id].error}
@@ -4619,16 +4975,18 @@ export const AdminDashboardPage: React.FC = () => {
                                 ? 'No video uploaded yet'
                                 : 'No PDF file uploaded (Summary Note only)'}
                             </span>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setEditingMaterial(m);
-                                setIsMaterialModalOpen(true);
-                              }}
-                              className="text-blue-700 font-bold hover:underline cursor-pointer"
-                            >
-                              {isVideo ? 'Upload Video / Paste Link →' : 'Upload PDF / Paste Link →'}
-                            </button>
+                            {canCreateAndEdit && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingMaterial(m);
+                                  setIsMaterialModalOpen(true);
+                                }}
+                                className="text-blue-700 font-bold hover:underline cursor-pointer"
+                              >
+                                {isVideo ? 'Upload Video / Paste Link →' : 'Upload PDF / Paste Link →'}
+                              </button>
+                            )}
                           </div>
                         )}
                       </div>
@@ -4666,30 +5024,34 @@ export const AdminDashboardPage: React.FC = () => {
                           </>
                         )
                       )}
-                      <button
-                        onClick={() => {
-                          setEditingMaterial(m);
-                          setIsMaterialModalOpen(true);
-                        }}
-                        className="p-2 rounded-xl text-slate-600 hover:text-blue-700 hover:bg-slate-100 border border-slate-200 cursor-pointer"
-                        title="Edit Resource"
-                      >
-                        <Edit2 className="w-4 h-4" />
-                      </button>
-                      <button
-                        onClick={() => {
-                          setConfirmAction({
-                            title: 'Delete Study Material',
-                            message: `Permanently delete study material "${m.title}"?`,
-                            confirmLabel: 'Delete',
-                            onConfirm: () => deleteStudyMaterial(m.id),
-                          });
-                        }}
-                        className="p-2 rounded-xl text-slate-400 hover:text-rose-600 hover:bg-rose-50 border border-slate-200 cursor-pointer"
-                        title="Delete Resource"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
+                      {canCreateAndEdit && (
+                        <button
+                          onClick={() => {
+                            setEditingMaterial(m);
+                            setIsMaterialModalOpen(true);
+                          }}
+                          className="p-2 rounded-xl text-slate-600 hover:text-blue-700 hover:bg-slate-100 border border-slate-200 cursor-pointer"
+                          title="Edit Resource"
+                        >
+                          <Edit2 className="w-4 h-4" />
+                        </button>
+                      )}
+                      {canDeleteRecords && (
+                        <button
+                          onClick={() => {
+                            setConfirmAction({
+                              title: 'Delete Study Material',
+                              message: `Permanently delete study material "${m.title}"?`,
+                              confirmLabel: 'Delete',
+                              onConfirm: () => deleteStudyMaterial(m.id),
+                            });
+                          }}
+                          className="p-2 rounded-xl text-slate-400 hover:text-rose-600 hover:bg-rose-50 border border-slate-200 cursor-pointer"
+                          title="Delete Resource"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      )}
                     </div>
                   </div>
                 );
@@ -4700,7 +5062,7 @@ export const AdminDashboardPage: React.FC = () => {
       )}
 
       {/* Material Modal */}
-      {isMaterialModalOpen && (
+      {isMaterialModalOpen && canViewMaterials && canCreateAndEdit && (
         <MaterialEditModal
           material={editingMaterial}
           defaultResourceType={materialModalDefaultType}
@@ -4789,8 +5151,9 @@ export const AdminDashboardPage: React.FC = () => {
       )}
 
       {/* TAB 7: WEBSITE SETTINGS */}
-      {activeTab === 'settings' && (
+      {activeTab === 'settings' && canViewSettings && (
         <div className="bg-white p-6 sm:p-10 rounded-3xl border border-slate-200 shadow-sm space-y-8 animate-fadeIn text-xs sm:text-sm">
+          {renderReadOnlyBanner('Website Settings & Branding')}
           <div className="flex items-center justify-between border-b border-slate-100 pb-4">
             <div>
               <h3 className="text-lg font-bold text-[#12315A]">Central Website & Brand Settings</h3>
@@ -4798,18 +5161,20 @@ export const AdminDashboardPage: React.FC = () => {
                 Update institute name, tagline, official contact details, social links, and notice marquee.
               </p>
             </div>
-            <button
-              onClick={() => {
-                if (confirm('Reset all website settings to original default values?')) {
-                  resetSettings();
-                  setTempSettings(settings);
-                }
-              }}
-              className="text-xs font-semibold text-rose-600 hover:underline flex items-center gap-1"
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-              <span>Reset to Defaults</span>
-            </button>
+            {canCreateAndEdit && (
+              <button
+                onClick={() => {
+                  if (confirm('Reset all website settings to original default values?')) {
+                    resetSettings();
+                    setTempSettings(settings);
+                  }
+                }}
+                className="text-xs font-semibold text-rose-600 hover:underline flex items-center gap-1"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Reset to Defaults</span>
+              </button>
+            )}
           </div>
 
           {settingsSavedMessage && (
@@ -4820,39 +5185,42 @@ export const AdminDashboardPage: React.FC = () => {
           )}
 
           {/* Quick Multi-Admin Access Banner inside Settings */}
-          <div className="p-4 sm:p-5 rounded-2xl bg-blue-50/80 border border-blue-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-start gap-3">
-              <div className="p-2 rounded-xl bg-[#12315A] text-amber-400 shrink-0">
-                <ShieldCheck className="w-5 h-5" />
+          {canManageAdmins && (
+            <div className="p-4 sm:p-5 rounded-2xl bg-blue-50/80 border border-blue-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <div className="p-2 rounded-xl bg-[#12315A] text-amber-400 shrink-0">
+                  <ShieldCheck className="w-5 h-5" />
+                </div>
+                <div>
+                  <h4 className="font-bold text-sm text-[#12315A]">
+                    Multiple Administrators &amp; Role Permissions ({adminAccounts.length + 1})
+                  </h4>
+                  <p className="text-xs text-slate-600 mt-0.5">
+                    Add co-admins and choose exactly which sections, create/edit actions, deletions, or exports they can perform.
+                  </p>
+                </div>
               </div>
-              <div>
-                <h4 className="font-bold text-sm text-[#12315A]">
-                  Multiple Full-Access Administrators ({adminAccounts.length + 1})
-                </h4>
-                <p className="text-xs text-slate-600 mt-0.5">
-                  Add co-admins who can upload, edit, verify, and delete across the entire website.
-                </p>
+              <div className="flex items-center gap-2 flex-wrap shrink-0">
+                <button
+                  type="button"
+                  onClick={openAddAdminModalDirect}
+                  className="px-4 py-2 rounded-xl text-xs font-bold text-slate-950 bg-amber-400 hover:bg-amber-300 shadow-xs flex items-center gap-1.5 cursor-pointer"
+                >
+                  <UserPlus className="w-3.5 h-3.5" />
+                  <span>+ Add New Admin</span>
+                </button>
+                <Link
+                  to="/admin/manage-admins"
+                  className="px-4 py-2 rounded-xl text-xs font-bold text-white bg-[#12315A] hover:bg-blue-900 shadow-xs"
+                >
+                  Open Full Admin Page &rarr;
+                </Link>
               </div>
             </div>
-            <div className="flex items-center gap-2 flex-wrap shrink-0">
-              <button
-                type="button"
-                onClick={openAddAdminModalDirect}
-                className="px-4 py-2 rounded-xl text-xs font-bold text-slate-950 bg-amber-400 hover:bg-amber-300 shadow-xs flex items-center gap-1.5 cursor-pointer"
-              >
-                <UserPlus className="w-3.5 h-3.5" />
-                <span>+ Add New Admin</span>
-              </button>
-              <Link
-                to="/admin/manage-admins"
-                className="px-4 py-2 rounded-xl text-xs font-bold text-white bg-[#12315A] hover:bg-blue-900 shadow-xs"
-              >
-                Open Full Admin Page &rarr;
-              </Link>
-            </div>
-          </div>
+          )}
 
           <form onSubmit={handleSaveSettings} className="space-y-6">
+            <fieldset disabled={!canCreateAndEdit} className="space-y-6 disabled:opacity-75">
             {/* Institute Identity */}
             <div className="space-y-4">
               <h4 className="font-bold text-[#12315A] uppercase text-xs tracking-wider">
@@ -5066,20 +5434,24 @@ export const AdminDashboardPage: React.FC = () => {
               </div>
             </div>
 
-            <div className="pt-4 border-t border-slate-100 flex justify-end">
-              <button
-                type="submit"
-                className="px-6 py-3 rounded-xl font-bold text-white bg-[#12315A] hover:bg-blue-900 shadow-md transition-colors"
-              >
-                Save Website Settings
-              </button>
-            </div>
+            </fieldset>
+
+            {canCreateAndEdit && (
+              <div className="pt-4 border-t border-slate-100 flex justify-end">
+                <button
+                  type="submit"
+                  className="px-6 py-3 rounded-xl font-bold text-white bg-[#12315A] hover:bg-blue-900 shadow-md transition-colors cursor-pointer"
+                >
+                  Save Website Settings
+                </button>
+              </div>
+            )}
           </form>
         </div>
       )}
 
       {/* TAB 8: SUPABASE CLOUD DATABASE & REAL-TIME STORAGE */}
-      {activeTab === 'database' && (
+      {activeTab === 'database' && canViewDatabase && (
         <div className="space-y-6 animate-fadeIn text-xs sm:text-sm">
           {/* Header Card */}
           <div className="bg-gradient-to-r from-[#12315A] to-[#1e4976] text-white p-6 sm:p-8 rounded-3xl shadow-xl space-y-4">
@@ -5599,8 +5971,8 @@ export const AdminDashboardPage: React.FC = () => {
         </div>
       )}
 
-      {/* TAB: MULTI-ADMIN TEAM & FULL ACCESS MANAGEMENT */}
-      {activeTab === 'admins' && (() => {
+      {/* TAB: MULTI-ADMIN TEAM & GRANULAR PERMISSIONS MANAGEMENT */}
+      {activeTab === 'admins' && canManageAdmins && (() => {
         const filteredAdmins = adminAccounts.filter((acc) => {
           if (!adminSearchQuery.trim()) return true;
           const q = adminSearchQuery.toLowerCase();
@@ -5622,6 +5994,7 @@ export const AdminDashboardPage: React.FC = () => {
           setAdminFormDesignation('Co-Administrator');
           setAdminFormPassword('');
           setAdminFormActive(true);
+          setAdminFormPermissions({ ...DEFAULT_NEW_ADMIN_PERMISSIONS });
           setShowAdminModalPassword(false);
           setAdminFormError(null);
           setIsAdminModalOpen(true);
@@ -5636,6 +6009,7 @@ export const AdminDashboardPage: React.FC = () => {
           setAdminFormDesignation(acc.designation || 'Co-Administrator');
           setAdminFormPassword('');
           setAdminFormActive(acc.active);
+          setAdminFormPermissions(resolveAdminAccountPermissions(acc));
           setShowAdminModalPassword(false);
           setAdminFormError(null);
           setIsAdminModalOpen(true);
@@ -5651,10 +6025,10 @@ export const AdminDashboardPage: React.FC = () => {
                 </div>
                 <div>
                   <h3 className="text-base sm:text-lg font-bold text-[#12315A]">
-                    Multiple Administrators &amp; Full Access Control
+                    Multiple Administrators &amp; Role Permissions Control
                   </h3>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    Every active Admin created here gets <strong>complete administrative access</strong> to upload, edit, verify, publish, and delete anything across the entire website.
+                    Choose exactly which dashboard sections, upload/edit actions, delete controls, or data exports each co-administrator is permitted to access.
                   </p>
                 </div>
               </div>
@@ -5709,12 +6083,12 @@ export const AdminDashboardPage: React.FC = () => {
               </div>
             )}
 
-            {/* Full Permissions Info Banner */}
+            {/* Granular Permissions Info Banner */}
             <div className="p-4 rounded-2xl bg-amber-50/70 border border-amber-200 text-xs text-amber-950 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <Shield className="w-4 h-4 text-amber-600 shrink-0" />
                 <span>
-                  <strong>Full Permissions Included:</strong> Upload &amp; delete study materials, create &amp; evaluate mock tests, manage courses, batches, teachers, notices, student applications, website settings, and admin team.
+                  <strong>Custom Access Per Admin:</strong> Click <strong>Edit / Permissions</strong> on any co-admin to toggle allowed modules, upload/edit privileges, record deletion, or sensitive controls.
                 </span>
               </div>
               <span className="text-[11px] font-bold text-amber-800 whitespace-nowrap">
@@ -5796,6 +6170,7 @@ export const AdminDashboardPage: React.FC = () => {
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   {filteredAdmins.map((acc) => {
                     const isSelf = currentUser.id === acc.id;
+                    const permSummary = summarizeAccountPermissions(acc);
                     return (
                       <div
                         key={acc.id}
@@ -5831,9 +6206,20 @@ export const AdminDashboardPage: React.FC = () => {
                                 >
                                   {acc.active ? 'Active' : 'Suspended'}
                                 </span>
+                                <span
+                                  className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                                    permSummary.isFullAccess
+                                      ? 'bg-blue-100 text-blue-800'
+                                      : 'bg-amber-100 text-amber-900'
+                                  }`}
+                                >
+                                  {permSummary.isFullAccess
+                                    ? 'Full Access'
+                                    : `${permSummary.enabled}/${permSummary.total} Access`}
+                                </span>
                               </div>
                               <p className="text-[11px] font-semibold text-blue-700">
-                                {acc.designation || 'Co-Administrator'} • Full Access
+                                {acc.designation || 'Co-Administrator'}
                               </p>
                             </div>
                           </div>
@@ -5862,6 +6248,38 @@ export const AdminDashboardPage: React.FC = () => {
                           </div>
                         </div>
 
+                        {/* Allowed & Restricted Badges */}
+                        <div className="space-y-1.5 text-[10px]">
+                          <div className="flex flex-wrap gap-1">
+                            {permSummary.allowedLabels.slice(0, 5).map((lbl) => (
+                              <span
+                                key={lbl}
+                                className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 font-semibold"
+                              >
+                                ✓ {lbl}
+                              </span>
+                            ))}
+                            {permSummary.allowedLabels.length > 5 && (
+                              <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-600 font-semibold">
+                                +{permSummary.allowedLabels.length - 5} more
+                              </span>
+                            )}
+                            {permSummary.allowedLabels.length === 0 && (
+                              <span className="px-2 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200 font-semibold">
+                                No permissions enabled
+                              </span>
+                            )}
+                          </div>
+                          {permSummary.restrictedLabels.length > 0 && (
+                            <p className="text-rose-700 font-medium leading-snug">
+                              Restricted: {permSummary.restrictedLabels.slice(0, 4).join(', ')}
+                              {permSummary.restrictedLabels.length > 4
+                                ? ` +${permSummary.restrictedLabels.length - 4} more`
+                                : ''}
+                            </p>
+                          )}
+                        </div>
+
                         <div className="flex items-center justify-end gap-2 pt-1 flex-wrap">
                           <button
                             type="button"
@@ -5869,7 +6287,7 @@ export const AdminDashboardPage: React.FC = () => {
                             className="px-3 py-1.5 rounded-xl bg-blue-50 text-blue-700 hover:bg-blue-100 text-xs font-bold flex items-center gap-1 cursor-pointer"
                           >
                             <Edit2 className="w-3.5 h-3.5" />
-                            <span>Edit / Password</span>
+                            <span>Edit / Permissions</span>
                           </button>
                           <button
                             type="button"
@@ -5937,8 +6355,9 @@ export const AdminDashboardPage: React.FC = () => {
       })()}
 
       {/* TAB: MOCK TESTS & TIMED EXAMINATIONS */}
-      {activeTab === 'mock-tests' && (
+      {activeTab === 'mock-tests' && canViewMockTests && (
         <div className="space-y-6">
+          {renderReadOnlyBanner('Mock Tests & Timed Examinations')}
           {/* Top Header & Actions */}
           <div className="bg-white p-6 rounded-3xl border border-slate-200 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
             <div>
@@ -5958,7 +6377,7 @@ export const AdminDashboardPage: React.FC = () => {
             </div>
 
             <div className="flex items-center gap-2 flex-wrap">
-              {mockTestSubView === 'tests' && mockTests.length > 0 && (
+              {canDeleteRecords && mockTestSubView === 'tests' && mockTests.length > 0 && (
                 <button
                   type="button"
                   onClick={() => {
@@ -5975,7 +6394,7 @@ export const AdminDashboardPage: React.FC = () => {
                   <span>Delete All Tests ({mockTests.length})</span>
                 </button>
               )}
-              {mockTestSubView === 'answer-sheets' && mockTestSubmissions.length > 0 && (
+              {canDeleteRecords && mockTestSubView === 'answer-sheets' && mockTestSubmissions.length > 0 && (
                 <button
                   type="button"
                   onClick={() => {
@@ -5992,7 +6411,7 @@ export const AdminDashboardPage: React.FC = () => {
                   <span>Delete All Sheets ({mockTestSubmissions.length})</span>
                 </button>
               )}
-              {mockTestSubView === 'registrations' && mockTestRegistrations.length > 0 && (
+              {canDeleteRecords && mockTestSubView === 'registrations' && mockTestRegistrations.length > 0 && (
                 <button
                   type="button"
                   onClick={() => {
@@ -6009,26 +6428,30 @@ export const AdminDashboardPage: React.FC = () => {
                   <span>Delete All ({mockTestRegistrations.length})</span>
                 </button>
               )}
-              <button
-                type="button"
-                onClick={() => setIsDirectResultModalOpen(true)}
-                className="px-3.5 py-2.5 rounded-xl text-xs font-bold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 transition-colors flex items-center gap-1.5 shadow-2xs cursor-pointer"
-              >
-                <Award className="w-4 h-4 text-emerald-600" />
-                <span>Upload Student Result</span>
-              </button>
+              {canCreateAndEdit && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setIsDirectResultModalOpen(true)}
+                    className="px-3.5 py-2.5 rounded-xl text-xs font-bold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 transition-colors flex items-center gap-1.5 shadow-2xs cursor-pointer"
+                  >
+                    <Award className="w-4 h-4 text-emerald-600" />
+                    <span>Upload Student Result</span>
+                  </button>
 
-              <button
-                type="button"
-                onClick={() => {
-                  setEditingMockTest(null);
-                  setIsMockTestModalOpen(true);
-                }}
-                className="px-4 py-2.5 rounded-xl text-xs font-bold text-slate-950 bg-amber-400 hover:bg-amber-500 transition-colors flex items-center gap-1.5 shadow-sm cursor-pointer"
-              >
-                <Plus className="w-4 h-4" />
-                <span>Create Mock Test</span>
-              </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingMockTest(null);
+                      setIsMockTestModalOpen(true);
+                    }}
+                    className="px-4 py-2.5 rounded-xl text-xs font-bold text-slate-950 bg-amber-400 hover:bg-amber-500 transition-colors flex items-center gap-1.5 shadow-sm cursor-pointer"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>Create Mock Test</span>
+                  </button>
+                </>
+              )}
             </div>
           </div>
 
@@ -6337,65 +6760,72 @@ export const AdminDashboardPage: React.FC = () => {
                             </div>
 
                             {/* Control Action Buttons */}
-                            <div className="flex items-center gap-2 flex-wrap pt-1 border-t border-white/10">
-                              {!test.liveExamStartedAt && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    startMockExamTimer(test.id);
-                                    setMockTimerToast(`Live exam timer started for "${test.title}"! Students can now access questions and timer countdown is running.`);
-                                    setTimeout(() => setMockTimerToast(null), 5000);
-                                  }}
-                                  className="px-3 py-1.5 rounded-xl text-xs font-bold text-slate-950 bg-emerald-400 hover:bg-emerald-300 transition-colors flex items-center gap-1.5 cursor-pointer shadow-sm"
-                                >
-                                  <Play className="w-3.5 h-3.5 fill-current" />
-                                  <span>Start Exam Now</span>
-                                </button>
-                              )}
-
-                              {test.liveExamStartedAt && (
-                                <>
+                            {canCreateAndEdit && (
+                              <div className="flex items-center gap-2 flex-wrap pt-1 border-t border-white/10">
+                                {!test.liveExamStartedAt && (
                                   <button
                                     type="button"
                                     onClick={() => {
-                                      extendMockExamTimer(test.id, 15, 'Official 15-minute answer sheet scanning and upload grace extension');
-                                      setMockTimerToast(`+15 minutes upload grace added to "${test.title}"! All connected students notified.`);
+                                      startMockExamTimer(test.id);
+                                      setMockTimerToast(`Live exam timer started for "${test.title}"! Students can now access questions and timer countdown is running.`);
                                       setTimeout(() => setMockTimerToast(null), 5000);
                                     }}
-                                    className="px-3 py-1.5 rounded-xl text-xs font-bold text-slate-950 bg-amber-400 hover:bg-amber-300 transition-colors flex items-center gap-1 cursor-pointer shadow-sm"
+                                    className="px-3 py-1.5 rounded-xl text-xs font-bold text-slate-950 bg-emerald-400 hover:bg-emerald-300 transition-colors flex items-center gap-1.5 cursor-pointer shadow-sm"
                                   >
-                                    <Clock className="w-3.5 h-3.5" />
-                                    <span>+15m Upload Grace</span>
+                                    <Play className="w-3.5 h-3.5 fill-current" />
+                                    <span>Start Exam Now</span>
                                   </button>
+                                )}
 
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setExtendTimeModalTest(test);
-                                      setExtendMinutesInput(15);
-                                    }}
-                                    className="px-2.5 py-1.5 rounded-xl text-xs font-bold text-white bg-white/20 hover:bg-white/30 transition-colors cursor-pointer"
-                                  >
-                                    Custom Extension...
-                                  </button>
-
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      if (confirm(`Conclude exam now for "${test.title}"? Students will immediately see that the exam is finished.`)) {
-                                        concludeMockExamTimer(test.id);
-                                        setMockTimerToast(`Exam "${test.title}" officially concluded.`);
+                                {test.liveExamStartedAt && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        extendMockExamTimer(test.id, 15, 'Official 15-minute answer sheet scanning and upload grace extension');
+                                        setMockTimerToast(`+15 minutes upload grace added to "${test.title}"! All connected students notified.`);
                                         setTimeout(() => setMockTimerToast(null), 5000);
-                                      }
-                                    }}
-                                    className="px-3 py-1.5 rounded-xl text-xs font-bold text-white bg-rose-600 hover:bg-rose-500 transition-colors flex items-center gap-1 cursor-pointer ml-auto"
-                                  >
-                                    <Square className="w-3 h-3 fill-current" />
-                                    <span>End Exam</span>
-                                  </button>
-                                </>
-                              )}
-                            </div>
+                                      }}
+                                      className="px-3 py-1.5 rounded-xl text-xs font-bold text-slate-950 bg-amber-400 hover:bg-amber-300 transition-colors flex items-center gap-1 cursor-pointer shadow-sm"
+                                    >
+                                      <Clock className="w-3.5 h-3.5" />
+                                      <span>+15m Upload Grace</span>
+                                    </button>
+
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setExtendTimeModalTest(test);
+                                        setExtendMinutesInput(15);
+                                      }}
+                                      className="px-2.5 py-1.5 rounded-xl text-xs font-bold text-white bg-white/20 hover:bg-white/30 transition-colors cursor-pointer"
+                                    >
+                                      Custom Extension...
+                                    </button>
+
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setConfirmAction({
+                                          title: 'Conclude Live Exam',
+                                          message: `Conclude exam now for "${test.title}"? Students will immediately see that the exam is finished.`,
+                                          confirmLabel: 'End Exam',
+                                          onConfirm: () => {
+                                            concludeMockExamTimer(test.id);
+                                            setMockTimerToast(`Exam "${test.title}" officially concluded.`);
+                                            setTimeout(() => setMockTimerToast(null), 5000);
+                                          },
+                                        });
+                                      }}
+                                      className="px-3 py-1.5 rounded-xl text-xs font-bold text-white bg-rose-600 hover:bg-rose-500 transition-colors flex items-center gap-1 cursor-pointer ml-auto"
+                                    >
+                                      <Square className="w-3 h-3 fill-current" />
+                                      <span>End Exam</span>
+                                    </button>
+                                  </>
+                                )}
+                              </div>
+                            )}
                           </div>
                         );
                       })}
@@ -6513,82 +6943,94 @@ export const AdminDashboardPage: React.FC = () => {
                                   )}
 
                                   {/* Quick Actions */}
-                                  <div className="flex items-center gap-1 pt-0.5 flex-wrap">
-                                    {!test.liveExamStartedAt && !test.concludedAt && (
-                                      <button
-                                        type="button"
-                                        onClick={() => {
-                                          startMockExamTimer(test.id);
-                                          setMockTimerToast(`Live exam timer started for "${test.title}"! Writing clock is now live on student portal.`);
-                                          setTimeout(() => setMockTimerToast(null), 5000);
-                                        }}
-                                        className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer shadow-2xs flex items-center gap-0.5"
-                                        title="Start exam countdown now"
-                                      >
-                                        <Play className="w-2.5 h-2.5 fill-current" />
-                                        <span>Start Exam Now</span>
-                                      </button>
-                                    )}
-
-                                    {test.liveExamStartedAt && !test.concludedAt && (
-                                      <>
+                                  {canCreateAndEdit && (
+                                    <div className="flex items-center gap-1 pt-0.5 flex-wrap">
+                                      {!test.liveExamStartedAt && !test.concludedAt && (
                                         <button
                                           type="button"
                                           onClick={() => {
-                                            extendMockExamTimer(test.id, 15, '15-minute standard scan and upload grace period');
-                                            setMockTimerToast(`+15 minutes upload grace added to "${test.title}"! All students notified.`);
+                                            startMockExamTimer(test.id);
+                                            setMockTimerToast(`Live exam timer started for "${test.title}"! Writing clock is now live on student portal.`);
                                             setTimeout(() => setMockTimerToast(null), 5000);
                                           }}
-                                          className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-400 hover:bg-amber-500 text-slate-950 cursor-pointer shadow-2xs"
-                                          title="Grant quick +15 mins upload window"
+                                          className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer shadow-2xs flex items-center gap-0.5"
+                                          title="Start exam countdown now"
                                         >
-                                          +15m Upload
+                                          <Play className="w-2.5 h-2.5 fill-current" />
+                                          <span>Start Exam Now</span>
                                         </button>
-                                        <button
-                                          type="button"
-                                          onClick={() => {
-                                            setExtendTimeModalTest(test);
-                                            setExtendMinutesInput(15);
-                                          }}
-                                          className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-slate-100 hover:bg-slate-200 text-slate-700 cursor-pointer border border-slate-200"
-                                          title="Extend upload time with custom minutes"
-                                        >
-                                          Extend...
-                                        </button>
-                                        <button
-                                          type="button"
-                                          onClick={() => {
-                                            if (confirm(`Conclude exam timer for "${test.title}"? Students will no longer be able to submit.`)) {
-                                              concludeMockExamTimer(test.id);
-                                              setMockTimerToast(`Exam "${test.title}" marked as Concluded.`);
+                                      )}
+
+                                      {test.liveExamStartedAt && !test.concludedAt && (
+                                        <>
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              extendMockExamTimer(test.id, 15, '15-minute standard scan and upload grace period');
+                                              setMockTimerToast(`+15 minutes upload grace added to "${test.title}"! All students notified.`);
                                               setTimeout(() => setMockTimerToast(null), 5000);
-                                            }
-                                          }}
-                                          className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-rose-600 hover:bg-rose-700 text-white cursor-pointer shadow-2xs"
-                                          title="End exam immediately"
-                                        >
-                                          End
-                                        </button>
-                                      </>
-                                    )}
+                                            }}
+                                            className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-400 hover:bg-amber-500 text-slate-950 cursor-pointer shadow-2xs"
+                                            title="Grant quick +15 mins upload window"
+                                          >
+                                            +15m Upload
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              setExtendTimeModalTest(test);
+                                              setExtendMinutesInput(15);
+                                            }}
+                                            className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-slate-100 hover:bg-slate-200 text-slate-700 cursor-pointer border border-slate-200"
+                                            title="Extend upload time with custom minutes"
+                                          >
+                                            Extend...
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              setConfirmAction({
+                                                title: 'Conclude Live Exam',
+                                                message: `Conclude exam timer for "${test.title}"? Students will no longer be able to submit.`,
+                                                confirmLabel: 'End Exam',
+                                                onConfirm: () => {
+                                                  concludeMockExamTimer(test.id);
+                                                  setMockTimerToast(`Exam "${test.title}" marked as Concluded.`);
+                                                  setTimeout(() => setMockTimerToast(null), 5000);
+                                                },
+                                              });
+                                            }}
+                                            className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-rose-600 hover:bg-rose-700 text-white cursor-pointer shadow-2xs"
+                                            title="End exam immediately"
+                                          >
+                                            End
+                                          </button>
+                                        </>
+                                      )}
 
-                                    {(test.liveExamStartedAt || test.concludedAt) && (
-                                      <button
-                                        type="button"
-                                        onClick={() => {
-                                          if (confirm(`Reset live timer for "${test.title}"?`)) {
-                                            resetMockExamTimer(test.id);
-                                            setMockTimerToast(`Timer reset for "${test.title}".`);
-                                            setTimeout(() => setMockTimerToast(null), 5000);
-                                          }
-                                        }}
-                                        className="p-1 rounded text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
-                                        title="Reset Timer"
-                                      >
-                                        <RotateCcw className="w-2.5 h-2.5" />
-                                      </button>
-                                    )}
-                                  </div>
+                                      {(test.liveExamStartedAt || test.concludedAt) && (
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setConfirmAction({
+                                              title: 'Reset Exam Timer',
+                                              message: `Reset live timer for "${test.title}"?`,
+                                              confirmLabel: 'Reset Timer',
+                                              onConfirm: () => {
+                                                resetMockExamTimer(test.id);
+                                                setMockTimerToast(`Timer reset for "${test.title}".`);
+                                                setTimeout(() => setMockTimerToast(null), 5000);
+                                              },
+                                            });
+                                          }}
+                                          className="p-1 rounded text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+                                          title="Reset Timer"
+                                        >
+                                          <RotateCcw className="w-2.5 h-2.5" />
+                                        </button>
+                                      )}
+                                    </div>
+                                  )}
                                 </div>
                               </td>
 
@@ -6606,57 +7048,85 @@ export const AdminDashboardPage: React.FC = () => {
                               </td>
 
                               <td className="py-3 px-4">
-                                <button
-                                  type="button"
-                                  onClick={() => togglePublishMockTest(test.id)}
-                                  className={`px-2 py-0.5 rounded text-[10px] font-bold cursor-pointer ${
-                                    test.published
-                                      ? 'bg-emerald-100 text-emerald-800'
-                                      : 'bg-slate-200 text-slate-600'
-                                  }`}
-                                >
-                                  {test.published ? 'Live Active' : 'Draft Hidden'}
-                                </button>
+                                {canCreateAndEdit ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => togglePublishMockTest(test.id)}
+                                    className={`px-2 py-0.5 rounded text-[10px] font-bold cursor-pointer ${
+                                      test.published
+                                        ? 'bg-emerald-100 text-emerald-800'
+                                        : 'bg-slate-200 text-slate-600'
+                                    }`}
+                                  >
+                                    {test.published ? 'Live Active' : 'Draft Hidden'}
+                                  </button>
+                                ) : (
+                                  <span
+                                    className={`inline-block px-2 py-0.5 rounded text-[10px] font-bold ${
+                                      test.published
+                                        ? 'bg-emerald-100 text-emerald-800'
+                                        : 'bg-slate-200 text-slate-600'
+                                    }`}
+                                  >
+                                    {test.published ? 'Live Active' : 'Draft Hidden'}
+                                  </span>
+                                )}
                               </td>
 
                               <td className="py-3 px-4 text-right">
                                 <div className="flex items-center justify-end gap-1.5">
-                                  <button
-                                    type="button"
-                                    onClick={() => setSelectedTestForSubmissions(test)}
-                                    className="p-1.5 text-blue-700 hover:bg-blue-50 rounded-lg cursor-pointer"
-                                    title="Grade Submissions"
-                                  >
-                                    <Award className="w-4 h-4" />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setEditingMockTest(test);
-                                      setIsMockTestModalOpen(true);
-                                    }}
-                                    className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg cursor-pointer"
-                                    title="Edit Test Details"
-                                  >
-                                    <Edit2 className="w-4 h-4" />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setConfirmAction({
-                                        title: 'Delete Mock Test',
-                                        message: `Permanently delete mock test "${test.title}"?`,
-                                        confirmLabel: 'Delete Test',
-                                        onConfirm: () => deleteMockTest(test.id),
-                                      });
-                                    }}
-                                    className="p-1.5 text-rose-500 hover:text-rose-700 hover:bg-rose-50 rounded-lg cursor-pointer"
-                                    title="Delete Test"
-                                  >
-                                    <Trash2 className="w-4 h-4" />
-                                  </button>
-                              </div>
-                            </td>
+                                  {canCreateAndEdit && (
+                                    <>
+                                      <button
+                                        type="button"
+                                        onClick={() => setSelectedTestForSubmissions(test)}
+                                        className="p-1.5 text-blue-700 hover:bg-blue-50 rounded-lg cursor-pointer"
+                                        title="Grade Submissions"
+                                      >
+                                        <Award className="w-4 h-4" />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setEditingMockTest(test);
+                                          setIsMockTestModalOpen(true);
+                                        }}
+                                        className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg cursor-pointer"
+                                        title="Edit Test Details"
+                                      >
+                                        <Edit2 className="w-4 h-4" />
+                                      </button>
+                                    </>
+                                  )}
+                                  {canDeleteRecords && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setConfirmAction({
+                                          title: 'Delete Mock Test',
+                                          message: `Permanently delete mock test "${test.title}"?`,
+                                          confirmLabel: 'Delete Test',
+                                          onConfirm: () => deleteMockTest(test.id),
+                                        });
+                                      }}
+                                      className="p-1.5 text-rose-500 hover:text-rose-700 hover:bg-rose-50 rounded-lg cursor-pointer"
+                                      title="Delete Test"
+                                    >
+                                      <Trash2 className="w-4 h-4" />
+                                    </button>
+                                  )}
+                                  {!canCreateAndEdit && !canDeleteRecords && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setSelectedTestForSubmissions(test)}
+                                      className="p-1.5 text-slate-500 hover:text-blue-700 hover:bg-blue-50 rounded-lg cursor-pointer"
+                                      title="View Submissions"
+                                    >
+                                      <Eye className="w-4 h-4" />
+                                    </button>
+                                  )}
+                                </div>
+                              </td>
                           </tr>
                         );
                       })}
@@ -6896,29 +7366,36 @@ export const AdminDashboardPage: React.FC = () => {
 
                             <td className="py-3 px-4 text-right">
                               <div className="flex items-center justify-end gap-1.5">
-                                <button
-                                  type="button"
-                                  onClick={() => setGradingSubmission(sub)}
-                                  className="px-3 py-1.5 rounded-lg text-xs font-bold text-slate-950 bg-amber-400 hover:bg-amber-500 transition-colors flex items-center gap-1 cursor-pointer shadow-2xs"
-                                >
-                                  <Award className="w-3.5 h-3.5" />
-                                  <span>{sub.evaluationStatus === 'Evaluated' ? 'Update Grade' : 'Grade & Feedback'}</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setConfirmAction({
-                                      title: 'Delete Submission',
-                                      message: `Permanently delete answer submission by ${sub.studentName}?`,
-                                      confirmLabel: 'Delete',
-                                      onConfirm: () => deleteMockTestSubmission(sub.id),
-                                    });
-                                  }}
-                                  className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
-                                  title="Delete Submission"
-                                >
-                                  <Trash2 className="w-4 h-4" />
-                                </button>
+                                {canCreateAndEdit && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setGradingSubmission(sub)}
+                                    className="px-3 py-1.5 rounded-lg text-xs font-bold text-slate-950 bg-amber-400 hover:bg-amber-500 transition-colors flex items-center gap-1 cursor-pointer shadow-2xs"
+                                  >
+                                    <Award className="w-3.5 h-3.5" />
+                                    <span>{sub.evaluationStatus === 'Evaluated' ? 'Update Grade' : 'Grade & Feedback'}</span>
+                                  </button>
+                                )}
+                                {canDeleteRecords && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setConfirmAction({
+                                        title: 'Delete Submission',
+                                        message: `Permanently delete answer submission by ${sub.studentName}?`,
+                                        confirmLabel: 'Delete',
+                                        onConfirm: () => deleteMockTestSubmission(sub.id),
+                                      });
+                                    }}
+                                    className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
+                                    title="Delete Submission"
+                                  >
+                                    <Trash2 className="w-4 h-4" />
+                                  </button>
+                                )}
+                                {!canCreateAndEdit && !canDeleteRecords && (
+                                  <span className="text-[11px] text-slate-400 font-medium">View Only</span>
+                                )}
                               </div>
                             </td>
                           </tr>
@@ -7044,7 +7521,9 @@ export const AdminDashboardPage: React.FC = () => {
                                 <div className="flex items-center gap-1.5">
                                   <select
                                     value={resolved.batchId}
+                                    disabled={!canCreateAndEdit}
                                     onChange={(e) => {
+                                      if (!canCreateAndEdit) return;
                                       const chosenId = e.target.value;
                                       if (chosenId === '__create_new__') {
                                         setEditingGroup(null);
@@ -7072,7 +7551,9 @@ export const AdminDashboardPage: React.FC = () => {
                                         setMockTimerToast
                                       );
                                     }}
-                                    className={`text-[11px] font-bold px-2 py-1 rounded-lg border max-w-[185px] focus:outline-none cursor-pointer ${
+                                    className={`text-[11px] font-bold px-2 py-1 rounded-lg border max-w-[185px] focus:outline-none ${
+                                      canCreateAndEdit ? 'cursor-pointer' : 'cursor-not-allowed opacity-75'
+                                    } ${
                                       resolved.batchId
                                         ? 'bg-indigo-50 text-indigo-900 border-indigo-200'
                                         : 'bg-slate-50 text-slate-600 border-slate-200'
@@ -7113,13 +7594,17 @@ export const AdminDashboardPage: React.FC = () => {
                           <td className="py-3 px-4">
                             <select
                               value={reg.status}
-                              onChange={(e) =>
+                              disabled={!canCreateAndEdit}
+                              onChange={(e) => {
+                                if (!canCreateAndEdit) return;
                                 updateMockTestRegistrationStatus(
                                   reg.id,
                                   e.target.value as MockTestRegistration['status']
-                                )
-                              }
-                              className={`text-[11px] font-bold px-2 py-1 rounded-lg border focus:outline-none cursor-pointer ${
+                                );
+                              }}
+                              className={`text-[11px] font-bold px-2 py-1 rounded-lg border focus:outline-none ${
+                                canCreateAndEdit ? 'cursor-pointer' : 'cursor-not-allowed opacity-75'
+                              } ${
                                 reg.status === 'Confirmed'
                                   ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
                                   : reg.status === 'Completed'
@@ -7136,21 +7621,25 @@ export const AdminDashboardPage: React.FC = () => {
                             </select>
                           </td>
                           <td className="py-3 px-4 text-right">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setConfirmAction({
-                                  title: 'Delete Mock Registration',
-                                  message: `Delete mock test registration for ${reg.fullName} (${reg.referenceNumber})?`,
-                                  confirmLabel: 'Delete',
-                                  onConfirm: () => deleteMockTestRegistration(reg.id),
-                                });
-                              }}
-                              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
-                              title="Delete Registration"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
+                            {canDeleteRecords ? (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setConfirmAction({
+                                    title: 'Delete Mock Registration',
+                                    message: `Delete mock test registration for ${reg.fullName} (${reg.referenceNumber})?`,
+                                    confirmLabel: 'Delete',
+                                    onConfirm: () => deleteMockTestRegistration(reg.id),
+                                  });
+                                }}
+                                className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
+                                title="Delete Registration"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            ) : (
+                              <span className="text-[11px] text-slate-400">—</span>
+                            )}
                           </td>
                         </tr>
                       ));
@@ -7174,14 +7663,16 @@ export const AdminDashboardPage: React.FC = () => {
                   </p>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={handleOpenAddShift}
-                  className="px-4 py-2.5 rounded-xl text-xs font-black text-slate-950 bg-amber-400 hover:bg-amber-300 transition-colors flex items-center gap-1.5 shadow-sm cursor-pointer self-start sm:self-auto"
-                >
-                  <Plus className="w-4 h-4" />
-                  <span>+ Add New Exam Shift</span>
-                </button>
+                {canEditShifts && (
+                  <button
+                    type="button"
+                    onClick={handleOpenAddShift}
+                    className="px-4 py-2.5 rounded-xl text-xs font-black text-slate-950 bg-amber-400 hover:bg-amber-300 transition-colors flex items-center gap-1.5 shadow-sm cursor-pointer self-start sm:self-auto"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>+ Add New Exam Shift</span>
+                  </button>
+                )}
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -7215,17 +7706,19 @@ export const AdminDashboardPage: React.FC = () => {
                         </div>
                       </div>
 
-                      <button
-                        type="button"
-                        onClick={() => handleToggleShiftStatus(shift.id)}
-                        className={`text-[10px] font-bold px-2 py-1 rounded-lg border transition-colors cursor-pointer ${
-                          shift.isActive
-                            ? 'bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100'
-                            : 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
-                        }`}
-                      >
-                        {shift.isActive ? 'Disable' : 'Enable'}
-                      </button>
+                      {canEditShifts && (
+                        <button
+                          type="button"
+                          onClick={() => handleToggleShiftStatus(shift.id)}
+                          className={`text-[10px] font-bold px-2 py-1 rounded-lg border transition-colors cursor-pointer ${
+                            shift.isActive
+                              ? 'bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100'
+                              : 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
+                          }`}
+                        >
+                          {shift.isActive ? 'Disable' : 'Enable'}
+                        </button>
+                      )}
                     </div>
 
                     <div className="space-y-2 text-xs">
@@ -7255,25 +7748,31 @@ export const AdminDashboardPage: React.FC = () => {
                       )}
                     </div>
 
-                    <div className="pt-2 border-t border-slate-100 flex items-center justify-end gap-2">
-                      <button
-                        type="button"
-                        onClick={() => handleOpenEditShift(shift)}
-                        className="px-3 py-1.5 rounded-xl text-xs font-bold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 flex items-center gap-1 transition-colors cursor-pointer"
-                      >
-                        <Edit2 className="w-3.5 h-3.5" />
-                        <span>Edit Hours</span>
-                      </button>
+                    {(canEditShifts || canDeleteShifts) && (
+                      <div className="pt-2 border-t border-slate-100 flex items-center justify-end gap-2">
+                        {canEditShifts && (
+                          <button
+                            type="button"
+                            onClick={() => handleOpenEditShift(shift)}
+                            className="px-3 py-1.5 rounded-xl text-xs font-bold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 flex items-center gap-1 transition-colors cursor-pointer"
+                          >
+                            <Edit2 className="w-3.5 h-3.5" />
+                            <span>Edit Hours</span>
+                          </button>
+                        )}
 
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteShift(shift.id, shift.shiftName)}
-                        className="p-1.5 rounded-xl text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
-                        title="Delete Shift"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
+                        {canDeleteShifts && (
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteShift(shift.id, shift.shiftName)}
+                            className="p-1.5 rounded-xl text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
+                            title="Delete Shift"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </div>
                 ))}
               </div>
@@ -7283,7 +7782,7 @@ export const AdminDashboardPage: React.FC = () => {
       )}
 
       {/* SUBMISSIONS & GRADING DRAWER / MODAL */}
-      {selectedTestForSubmissions && (
+      {selectedTestForSubmissions && canViewMockTests && (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6 overflow-y-auto">
           <div className="bg-white rounded-3xl max-w-4xl w-full max-h-[90vh] flex flex-col overflow-hidden shadow-2xl">
             {/* Header */}
@@ -7374,14 +7873,16 @@ export const AdminDashboardPage: React.FC = () => {
                                 : 'Pending Evaluation'}
                             </span>
 
-                            <button
-                              type="button"
-                              onClick={() => setGradingSubmission(sub)}
-                              className="px-3 py-1.5 rounded-lg text-xs font-bold text-slate-950 bg-amber-400 hover:bg-amber-500 transition-colors flex items-center gap-1 cursor-pointer shadow-2xs"
-                            >
-                              <Award className="w-3.5 h-3.5" />
-                              <span>{sub.evaluationStatus === 'Evaluated' ? 'Update Grade' : 'Grade & Feedback'}</span>
-                            </button>
+                            {canCreateAndEdit && (
+                              <button
+                                type="button"
+                                onClick={() => setGradingSubmission(sub)}
+                                className="px-3 py-1.5 rounded-lg text-xs font-bold text-slate-950 bg-amber-400 hover:bg-amber-500 transition-colors flex items-center gap-1 cursor-pointer shadow-2xs"
+                              >
+                                <Award className="w-3.5 h-3.5" />
+                                <span>{sub.evaluationStatus === 'Evaluated' ? 'Update Grade' : 'Grade & Feedback'}</span>
+                              </button>
+                            )}
                           </div>
                         </div>
 
@@ -7443,7 +7944,7 @@ export const AdminDashboardPage: React.FC = () => {
       )}
 
       {/* GRADING & EXAMINER FEEDBACK MODAL */}
-      {gradingSubmission && (
+      {gradingSubmission && canViewMockTests && canCreateAndEdit && (
         <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6 overflow-y-auto">
           <div className="bg-white rounded-3xl max-w-xl w-full p-6 shadow-2xl border border-slate-200 relative space-y-4">
             <button
@@ -7577,7 +8078,7 @@ export const AdminDashboardPage: React.FC = () => {
       )}
 
       {/* DIRECT RESULT UPLOAD MODAL */}
-      {isDirectResultModalOpen && (
+      {isDirectResultModalOpen && canViewMockTests && canCreateAndEdit && (
         <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6 overflow-y-auto">
           <div className="bg-white rounded-3xl max-w-xl w-full p-6 shadow-2xl border border-slate-200 relative space-y-4">
             <button
@@ -7745,7 +8246,7 @@ export const AdminDashboardPage: React.FC = () => {
       )}
 
       {/* CREATE / EDIT MOCK TEST MODAL */}
-      {isMockTestModalOpen && (
+      {isMockTestModalOpen && canViewMockTests && canCreateAndEdit && (
         <MockTestEditModal
           mockTest={editingMockTest}
           courses={courses}
@@ -7771,7 +8272,7 @@ export const AdminDashboardPage: React.FC = () => {
       )}
 
       {/* EXTEND UPLOAD TIME MODAL */}
-      {extendTimeModalTest && (
+      {extendTimeModalTest && canViewMockTests && canCreateAndEdit && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs animate-fadeIn">
           <div className="bg-white rounded-3xl max-w-lg w-full p-6 sm:p-7 shadow-2xl border border-slate-200 relative max-h-[90vh] overflow-y-auto space-y-4 text-xs sm:text-sm">
             <button
@@ -7882,7 +8383,7 @@ export const AdminDashboardPage: React.FC = () => {
       )}
 
       {/* CREATE / EDIT MOCK EXAM SHIFT MODAL */}
-      {isShiftModalOpen && (
+      {isShiftModalOpen && canEditShifts && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-sm animate-fadeIn">
           <div className="bg-white rounded-3xl max-w-lg w-full p-6 sm:p-7 shadow-2xl border border-slate-200 relative max-h-[90vh] overflow-y-auto space-y-5 text-xs sm:text-sm">
             <button
@@ -8028,7 +8529,7 @@ export const AdminDashboardPage: React.FC = () => {
       )}
 
       {/* ALWAYS-VISIBLE BOTTOM BOX: ADMIN TEAM & MULTIPLE ADMINISTRATORS */}
-      {activeTab !== 'admins' && (
+      {activeTab !== 'admins' && canManageAdmins && (
         <div
           id="admin-team-bottom-box"
           className="bg-white p-6 sm:p-7 rounded-3xl border-2 border-[#12315A]/20 shadow-md space-y-5"
@@ -8043,7 +8544,7 @@ export const AdminDashboardPage: React.FC = () => {
                   Admin Team &amp; Multiple Administrators ({adminAccounts.length + 1})
                 </h3>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Add, edit, or delete administrators. Every active admin has full access to upload, edit, and delete across the entire website.
+                  Add, edit, or remove co-administrators and choose exactly which sections, edit actions, deletions, or exports each admin can access.
                 </p>
               </div>
             </div>
@@ -8094,6 +8595,7 @@ export const AdminDashboardPage: React.FC = () => {
             {/* Co-Admin Summary Cards */}
             {adminAccounts.map((acc) => {
               const isSelf = currentUser.id === acc.id;
+              const permSummary = summarizeAccountPermissions(acc);
               return (
                 <div
                   key={acc.id}
@@ -8112,6 +8614,19 @@ export const AdminDashboardPage: React.FC = () => {
                   <p className="text-slate-600 truncate">
                     Username: <code className="font-mono font-bold">{acc.username}</code> • {acc.email}
                   </p>
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span
+                      className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                        permSummary.isFullAccess
+                          ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                          : 'bg-blue-50 text-blue-800 border border-blue-200'
+                      }`}
+                    >
+                      {permSummary.isFullAccess
+                        ? 'Full Access'
+                        : `${permSummary.enabled}/${permSummary.total} Permissions`}
+                    </span>
+                  </div>
                   <div className="flex items-center justify-end gap-1.5 pt-1">
                     <button
                       type="button"
@@ -8124,6 +8639,7 @@ export const AdminDashboardPage: React.FC = () => {
                         setAdminFormDesignation(acc.designation || 'Co-Administrator');
                         setAdminFormPassword('');
                         setAdminFormActive(acc.active);
+                        setAdminFormPermissions(resolveAdminAccountPermissions(acc));
                         setShowAdminModalPassword(false);
                         setAdminFormError(null);
                         setIsAdminModalOpen(true);
@@ -8162,14 +8678,14 @@ export const AdminDashboardPage: React.FC = () => {
       )}
 
       {/* ADD / EDIT ADMIN ACCOUNT MODAL */}
-      {isAdminModalOpen && (
+      {isAdminModalOpen && canManageAdmins && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-sm animate-fadeIn"
           onClick={(e) => {
             if (e.target === e.currentTarget) setIsAdminModalOpen(false);
           }}
         >
-          <div className="bg-white rounded-3xl max-w-lg w-full p-6 sm:p-7 shadow-2xl border border-slate-200 relative max-h-[90vh] overflow-y-auto space-y-5 text-xs sm:text-sm">
+          <div className="bg-white rounded-3xl max-w-2xl w-full p-6 sm:p-7 shadow-2xl border border-slate-200 relative max-h-[90vh] overflow-y-auto space-y-5 text-xs sm:text-sm">
             <button
               type="button"
               onClick={() => setIsAdminModalOpen(false)}
@@ -8184,10 +8700,10 @@ export const AdminDashboardPage: React.FC = () => {
               </div>
               <div>
                 <h3 className="font-black text-base text-[#12315A]">
-                  {editingAdmin ? 'Edit Administrator Account' : 'Add New Full-Access Admin'}
+                  {editingAdmin ? 'Edit Administrator & Permissions' : 'Add New Co-Administrator'}
                 </h3>
                 <p className="text-xs text-slate-400">
-                  Full permission to upload, edit, evaluate, and delete anything on the site.
+                  Choose which dashboard sections, edit actions, deletions, or exports this administrator can access.
                 </p>
               </div>
             </div>
@@ -8214,12 +8730,13 @@ export const AdminDashboardPage: React.FC = () => {
                       designation: adminFormDesignation,
                       active: adminFormActive,
                       newPassword: adminFormPassword || undefined,
+                      permissions: adminFormPermissions,
                     });
                     if (!res.success) {
                       setAdminFormError(res.error || 'Could not update administrator.');
                       return;
                     }
-                    setAdminTeamToast(`Updated admin account for ${adminFormName.trim()}.`);
+                    setAdminTeamToast(`Updated admin account & permissions for ${adminFormName.trim()}.`);
                   } else {
                     const res = await addAdminAccount({
                       name: adminFormName,
@@ -8229,13 +8746,15 @@ export const AdminDashboardPage: React.FC = () => {
                       designation: adminFormDesignation,
                       password: adminFormPassword,
                       active: adminFormActive,
+                      permissions: adminFormPermissions,
                     });
                     if (!res.success) {
                       setAdminFormError(res.error || 'Could not create administrator.');
                       return;
                     }
+                    const { enabled } = countEnabledPermissions(adminFormPermissions);
                     setAdminTeamToast(
-                      `Created full-access admin "${adminFormName.trim()}" (Username: ${adminFormUsername.trim().toLowerCase()}).`
+                      `Created co-admin "${adminFormName.trim()}" (${enabled} permissions enabled).`
                     );
                   }
                   setIsAdminModalOpen(false);
@@ -8349,9 +8868,14 @@ export const AdminDashboardPage: React.FC = () => {
                   className="rounded border-slate-300 text-blue-600 focus:ring-blue-500 w-4 h-4 cursor-pointer"
                 />
                 <label htmlFor="adminActiveCheck" className="text-xs font-bold text-slate-700 cursor-pointer">
-                  Active Administrator (Full Access to Upload, Edit, and Delete)
+                  Active Administrator (Can sign in with the permissions selected below)
                 </label>
               </div>
+
+              <AdminPermissionsEditor
+                value={adminFormPermissions}
+                onChange={setAdminFormPermissions}
+              />
 
               <div className="pt-3 border-t border-slate-100 flex items-center justify-end gap-2">
                 <button
@@ -11766,6 +12290,8 @@ const GroupMembersModal: React.FC<{
   onMoveMember: (fromGroupId: string, memberId: string, toGroupId: string) => void;
   onAssignInquiryToBatch: (inquiryId: string, batchId: string) => void;
   onAssignRegToBatch: (regId: string, batchId: string) => void;
+  canEdit?: boolean;
+  canDelete?: boolean;
 }> = ({
   group,
   allGroups,
@@ -11780,6 +12306,8 @@ const GroupMembersModal: React.FC<{
   onMoveMember,
   onAssignInquiryToBatch,
   onAssignRegToBatch,
+  canEdit = true,
+  canDelete = true,
 }) => {
   const [activeTab, setActiveTab] = useState<'list' | 'pick' | 'single' | 'bulk'>('list');
   const [searchMember, setSearchMember] = useState('');
@@ -11979,14 +12507,16 @@ const GroupMembersModal: React.FC<{
             </p>
           </div>
 
-          <button
-            type="button"
-            onClick={handleAutoImportInquiries}
-            className="px-3 py-2 rounded-xl text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 transition-colors shadow flex items-center gap-1.5 shrink-0 cursor-pointer"
-          >
-            <UserPlus className="w-3.5 h-3.5" />
-            <span>1-Click Sync Enrolled Inquiries</span>
-          </button>
+          {canEdit && (
+            <button
+              type="button"
+              onClick={handleAutoImportInquiries}
+              className="px-3 py-2 rounded-xl text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 transition-colors shadow flex items-center gap-1.5 shrink-0 cursor-pointer"
+            >
+              <UserPlus className="w-3.5 h-3.5" />
+              <span>1-Click Sync Enrolled Inquiries</span>
+            </button>
+          )}
         </div>
 
         {importStatus && (
@@ -12008,36 +12538,40 @@ const GroupMembersModal: React.FC<{
           >
             Enrolled Students ({group.members.length})
           </button>
-          <button
-            onClick={() => setActiveTab('pick')}
-            className={`px-3.5 py-1.5 rounded-lg font-bold text-xs transition-all cursor-pointer ${
-              activeTab === 'pick'
-                ? 'bg-[#12315A] text-white shadow-xs'
-                : 'bg-indigo-50 text-indigo-800 hover:bg-indigo-100 border border-indigo-200'
-            }`}
-          >
-            Pick Students (Inquiries & Registered)
-          </button>
-          <button
-            onClick={() => setActiveTab('single')}
-            className={`px-3.5 py-1.5 rounded-lg font-bold text-xs transition-all cursor-pointer ${
-              activeTab === 'single'
-                ? 'bg-[#12315A] text-white shadow-xs'
-                : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-            }`}
-          >
-            + Add Single Student
-          </button>
-          <button
-            onClick={() => setActiveTab('bulk')}
-            className={`px-3.5 py-1.5 rounded-lg font-bold text-xs transition-all cursor-pointer ${
-              activeTab === 'bulk'
-                ? 'bg-[#12315A] text-white shadow-xs'
-                : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-            }`}
-          >
-            Bulk Paste Numbers & Names
-          </button>
+          {canEdit && (
+            <>
+              <button
+                onClick={() => setActiveTab('pick')}
+                className={`px-3.5 py-1.5 rounded-lg font-bold text-xs transition-all cursor-pointer ${
+                  activeTab === 'pick'
+                    ? 'bg-[#12315A] text-white shadow-xs'
+                    : 'bg-indigo-50 text-indigo-800 hover:bg-indigo-100 border border-indigo-200'
+                }`}
+              >
+                Pick Students (Inquiries & Registered)
+              </button>
+              <button
+                onClick={() => setActiveTab('single')}
+                className={`px-3.5 py-1.5 rounded-lg font-bold text-xs transition-all cursor-pointer ${
+                  activeTab === 'single'
+                    ? 'bg-[#12315A] text-white shadow-xs'
+                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                }`}
+              >
+                + Add Single Student
+              </button>
+              <button
+                onClick={() => setActiveTab('bulk')}
+                className={`px-3.5 py-1.5 rounded-lg font-bold text-xs transition-all cursor-pointer ${
+                  activeTab === 'bulk'
+                    ? 'bg-[#12315A] text-white shadow-xs'
+                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                }`}
+              >
+                Bulk Paste Numbers & Names
+              </button>
+            </>
+          )}
         </div>
 
         {/* SUBTAB 1: MEMBERS LIST */}
@@ -12095,7 +12629,7 @@ const GroupMembersModal: React.FC<{
                       </div>
 
                       <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
-                        {otherBatches.length > 0 && (
+                        {canEdit && otherBatches.length > 0 && (
                           <select
                             value=""
                             onChange={(e) => {
@@ -12140,17 +12674,19 @@ const GroupMembersModal: React.FC<{
                           <span>Call</span>
                         </a>
 
-                        <button
-                          onClick={() => {
-                            if (confirm(`Remove ${m.fullName} from this batch?`)) {
-                              onRemoveMember(group.id, m.id);
-                            }
-                          }}
-                          className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded cursor-pointer"
-                          title="Remove from batch"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        {canDelete && (
+                          <button
+                            onClick={() => {
+                              if (confirm(`Remove ${m.fullName} from this batch?`)) {
+                                onRemoveMember(group.id, m.id);
+                              }
+                            }}
+                            className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded cursor-pointer"
+                            title="Remove from batch"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                       </div>
                     </div>
                   );
@@ -12161,7 +12697,7 @@ const GroupMembersModal: React.FC<{
         )}
 
         {/* SUBTAB 2: PICK STUDENTS FROM INQUIRIES & REGISTERED CANDIDATES */}
-        {activeTab === 'pick' && (
+        {activeTab === 'pick' && canEdit && (
           <div className="space-y-3">
             <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
               <div className="relative flex-1">
@@ -12274,7 +12810,7 @@ const GroupMembersModal: React.FC<{
         )}
 
         {/* SUBTAB 3: ADD SINGLE STUDENT */}
-        {activeTab === 'single' && (
+        {activeTab === 'single' && canEdit && (
           <form onSubmit={handleSingleAdd} className="space-y-3.5 p-4 rounded-2xl bg-slate-50 border border-slate-200">
             <h4 className="font-bold text-slate-800 text-xs uppercase tracking-wider">
               Add Enrolled Student to Batch
@@ -12348,7 +12884,7 @@ const GroupMembersModal: React.FC<{
         )}
 
         {/* SUBTAB 4: BULK PASTE NUMBERS & NAMES */}
-        {activeTab === 'bulk' && (
+        {activeTab === 'bulk' && canEdit && (
           <div className="space-y-3.5 p-4 rounded-2xl bg-slate-50 border border-slate-200">
             <div>
               <h4 className="font-bold text-slate-800 text-xs uppercase tracking-wider">

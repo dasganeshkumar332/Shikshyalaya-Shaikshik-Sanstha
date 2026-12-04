@@ -26,7 +26,9 @@ export const Navbar: React.FC = () => {
   const [coursesDropdownOpen, setCoursesDropdownOpen] = useState(false);
   const [loksewaDropdownOpen, setLoksewaDropdownOpen] = useState(false);
   const [examsDropdownOpen, setExamsDropdownOpen] = useState(false);
-  const { settings, courses, currentUser, inquiries, language, toggleLanguage } = useApp();
+  const { settings, courses, currentUser, inquiries, language, toggleLanguage, hasAdminPermission } = useApp();
+  const canViewApplicationsNav = hasAdminPermission('manageInquiries');
+  const canManageAdminsNav = hasAdminPermission('manageAdmins');
   const location = useLocation();
   const pendingApplicationsCount = inquiries.filter(
     (i) => i.status === 'New' || (i.hasPaymentProof && !i.paymentVerified)
@@ -97,27 +99,31 @@ export const Navbar: React.FC = () => {
               <div className="flex items-center gap-2">
                 {currentUser.role === 'admin' ? (
                   <div className="flex items-center gap-1.5">
-                    <Link
-                      to="/admin?tab=applications"
-                      className="flex items-center gap-1 bg-white/15 hover:bg-white/25 text-amber-200 hover:text-white font-semibold px-2.5 py-0.5 rounded text-[11px] transition-colors"
-                      title="View Student Admission Application Forms"
-                    >
-                      <FileText className="w-3 h-3 text-amber-300" />
-                      <span>Applications ({inquiries.length})</span>
-                      {pendingApplicationsCount > 0 && (
-                        <span className="ml-0.5 px-1.5 py-0.2 rounded-full bg-amber-400 text-slate-950 text-[10px] font-black">
-                          {pendingApplicationsCount}
-                        </span>
-                      )}
-                    </Link>
-                    <Link
-                      to="/admin/manage-admins"
-                      className="flex items-center gap-1 bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-bold px-2.5 py-0.5 rounded text-[11px] transition-colors shadow-xs"
-                      title="Add or Manage Full-Access Administrators"
-                    >
-                      <UserPlus className="w-3 h-3" />
-                      <span>+ Add Admin</span>
-                    </Link>
+                    {canViewApplicationsNav && (
+                      <Link
+                        to="/admin?tab=applications"
+                        className="flex items-center gap-1 bg-white/15 hover:bg-white/25 text-amber-200 hover:text-white font-semibold px-2.5 py-0.5 rounded text-[11px] transition-colors"
+                        title="View Student Admission Application Forms"
+                      >
+                        <FileText className="w-3 h-3 text-amber-300" />
+                        <span>Applications ({inquiries.length})</span>
+                        {pendingApplicationsCount > 0 && (
+                          <span className="ml-0.5 px-1.5 py-0.2 rounded-full bg-amber-400 text-slate-950 text-[10px] font-black">
+                            {pendingApplicationsCount}
+                          </span>
+                        )}
+                      </Link>
+                    )}
+                    {canManageAdminsNav && (
+                      <Link
+                        to="/admin/manage-admins"
+                        className="flex items-center gap-1 bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-bold px-2.5 py-0.5 rounded text-[11px] transition-colors shadow-xs"
+                        title="Add or Manage Administrators & Permissions"
+                      >
+                        <UserPlus className="w-3 h-3" />
+                        <span>+ Add Admin</span>
+                      </Link>
+                    )}
                     <Link
                       to="/admin"
                       className="flex items-center gap-1 bg-amber-500 hover:bg-amber-600 text-slate-950 font-semibold px-2.5 py-0.5 rounded text-[11px] transition-colors"
@@ -766,26 +772,30 @@ export const Navbar: React.FC = () => {
 
           <div className="pt-3 border-t border-slate-100 space-y-2">
             {currentUser?.role === 'admin' && (
-              <div className="grid grid-cols-3 gap-2">
-                <Link
-                  to="/admin?tab=applications"
-                  className="flex items-center justify-center gap-1 w-full py-2.5 text-[11px] font-bold text-[#12315A] bg-amber-100 hover:bg-amber-200 rounded-lg"
-                  onClick={() => setMobileMenuOpen(false)}
-                >
-                  <FileText className="w-3.5 h-3.5 text-amber-700" />
-                  <span>Apps ({inquiries.length})</span>
-                </Link>
-                <Link
-                  to="/admin/manage-admins"
-                  className="flex items-center justify-center gap-1 w-full py-2.5 text-[11px] font-bold text-[#12315A] bg-emerald-100 hover:bg-emerald-200 rounded-lg"
-                  onClick={() => setMobileMenuOpen(false)}
-                >
-                  <UserPlus className="w-3.5 h-3.5 text-emerald-700" />
-                  <span>+ Add Admin</span>
-                </Link>
+              <div className="flex items-center gap-2">
+                {canViewApplicationsNav && (
+                  <Link
+                    to="/admin?tab=applications"
+                    className="flex-1 flex items-center justify-center gap-1 py-2.5 text-[11px] font-bold text-[#12315A] bg-amber-100 hover:bg-amber-200 rounded-lg"
+                    onClick={() => setMobileMenuOpen(false)}
+                  >
+                    <FileText className="w-3.5 h-3.5 text-amber-700" />
+                    <span>Apps ({inquiries.length})</span>
+                  </Link>
+                )}
+                {canManageAdminsNav && (
+                  <Link
+                    to="/admin/manage-admins"
+                    className="flex-1 flex items-center justify-center gap-1 py-2.5 text-[11px] font-bold text-[#12315A] bg-emerald-100 hover:bg-emerald-200 rounded-lg"
+                    onClick={() => setMobileMenuOpen(false)}
+                  >
+                    <UserPlus className="w-3.5 h-3.5 text-emerald-700" />
+                    <span>+ Add Admin</span>
+                  </Link>
+                )}
                 <Link
                   to="/admin"
-                  className="flex items-center justify-center gap-1 w-full py-2.5 text-[11px] font-bold text-slate-950 bg-amber-400 hover:bg-amber-300 rounded-lg"
+                  className="flex-1 flex items-center justify-center gap-1 py-2.5 text-[11px] font-bold text-slate-950 bg-amber-400 hover:bg-amber-300 rounded-lg"
                   onClick={() => setMobileMenuOpen(false)}
                 >
                   <Shield className="w-3.5 h-3.5" />

@@ -17,7 +17,15 @@ import {
   MockTestSubmission,
   MockTestRegistration,
   AdminAccount,
+  AdminPermissionKey,
+  AdminPermissions,
 } from '../types';
+import {
+  FULL_ADMIN_PERMISSIONS,
+  DEFAULT_NEW_ADMIN_PERMISSIONS,
+  resolveAdminAccountPermissions,
+  resolveUserAdminPermissions,
+} from '../utils/adminPermissions';
 import {
   INITIAL_SETTINGS,
   INITIAL_COURSES,
@@ -241,6 +249,7 @@ interface AppContextType {
 
   currentUser: UserProfile | null;
   adminAccounts: AdminAccount[];
+  hasAdminPermission: (permission: AdminPermissionKey) => boolean;
   isAdminAccountIdentifier: (identifier: string) => boolean;
   loginAsAdmin: (password?: string, identifier?: string) => Promise<boolean>;
   addAdminAccount: (data: {
@@ -251,6 +260,7 @@ interface AppContextType {
     designation?: string;
     password: string;
     active?: boolean;
+    permissions?: Partial<AdminPermissions>;
   }) => Promise<{ success: boolean; error?: string; account?: AdminAccount }>;
   updateAdminAccount: (
     id: string,
@@ -262,6 +272,7 @@ interface AppContextType {
       designation?: string;
       active?: boolean;
       newPassword?: string;
+      permissions?: Partial<AdminPermissions>;
     }
   ) => Promise<{ success: boolean; error?: string }>;
   deleteAdminAccount: (id: string) => Promise<{ success: boolean; error?: string }>;
@@ -1323,8 +1334,31 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, []);
 
+  const hasAdminPermission = (permission: AdminPermissionKey): boolean => {
+    if (!currentUser || currentUser.role !== 'admin') return false;
+    if (currentUser.id === 'admin-1' || currentUser.isRootAdmin) return true;
+    const resolved = resolveUserAdminPermissions(currentUser);
+    return resolved[permission] === true;
+  };
+
   // Actions
   const updateSettings = (newSettings: Partial<SiteSettings>) => {
+    const keys = Object.keys(newSettings);
+    const isShiftOnlyUpdate = keys.length === 1 && keys[0] === 'mockExamShifts';
+    const hasSectionPerm = isShiftOnlyUpdate
+      ? hasAdminPermission('manageSettings') ||
+        hasAdminPermission('manageMockTests') ||
+        hasAdminPermission('manageRegisteredStudents')
+      : hasAdminPermission('manageSettings');
+    if (!hasSectionPerm) return;
+    const isShrinkingShifts =
+      isShiftOnlyUpdate &&
+      Array.isArray(newSettings.mockExamShifts) &&
+      newSettings.mockExamShifts.length < (settings.mockExamShifts?.length || 0);
+    const hasActionPerm =
+      hasAdminPermission('canCreateAndEdit') ||
+      (isShrinkingShifts && hasAdminPermission('canDelete'));
+    if (!hasActionPerm) return;
     setSettings((prev) => {
       const next = { ...prev, ...newSettings };
       saveSettingsToSupabase(next).catch(console.warn);
@@ -1333,10 +1367,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const resetSettings = () => {
+    if (!hasAdminPermission('manageSettings') || !hasAdminPermission('canCreateAndEdit')) return;
     setSettings(INITIAL_SETTINGS);
   };
 
   const addCourse = (courseData: Omit<Course, 'id'>) => {
+    if (!hasAdminPermission('manageCourses') || !hasAdminPermission('canCreateAndEdit')) return;
     const newCourse: Course = {
       ...courseData,
       id: `course-${Date.now()}`,
@@ -1345,18 +1381,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const updateCourse = (id: string, updates: Partial<Course>) => {
+    if (!hasAdminPermission('manageCourses') || !hasAdminPermission('canCreateAndEdit')) return;
     setCourses((prev) =>
       prev.map((c) => (c.id === id ? { ...c, ...updates } : c))
     );
   };
 
   const togglePublishCourse = (id: string) => {
+    if (!hasAdminPermission('manageCourses') || !hasAdminPermission('canCreateAndEdit')) return;
     setCourses((prev) =>
       prev.map((c) => (c.id === id ? { ...c, published: !c.published } : c))
     );
   };
 
   const deleteCourse = (id: string) => {
+    if (!hasAdminPermission('manageCourses') || !hasAdminPermission('canDelete')) return;
     recordDeletedIds('courses', [id]);
     setCourses((prev) => {
       const next = prev.filter((c) => c.id !== id);
@@ -1368,6 +1407,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const clearAllCourses = () => {
+    if (!hasAdminPermission('manageCourses') || !hasAdminPermission('canDelete')) return;
     recordDeletedIds('courses', courses.map((c) => c.id));
     setCourses([]);
     try {
@@ -1376,6 +1416,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const restoreDefaultCourses = () => {
+    if (!hasAdminPermission('manageCourses') || !hasAdminPermission('canCreateAndEdit')) return 0;
     clearDeletedCategory('courses');
     let addedOrRepublished = 0;
     setCourses((prev) => {
@@ -1395,6 +1436,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const addTeacher = (teacherData: Omit<Teacher, 'id'>) => {
+    if (!hasAdminPermission('manageTeachers') || !hasAdminPermission('canCreateAndEdit')) return;
     const newTeacher: Teacher = {
       ...teacherData,
       id: `teacher-${Date.now()}`,
@@ -1411,6 +1453,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const updateTeacher = (id: string, updates: Partial<Teacher>) => {
+    if (!hasAdminPermission('manageTeachers') || !hasAdminPermission('canCreateAndEdit')) return;
     setTeachers((prev) => {
       const next = prev.map((t) => (t.id === id ? { ...t, ...updates } : t));
       try {
@@ -1423,6 +1466,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const deleteTeacher = (id: string) => {
+    if (!hasAdminPermission('manageTeachers') || !hasAdminPermission('canDelete')) return;
     recordDeletedIds('teachers', [id]);
     setTeachers((prev) => {
       const next = prev.filter((t) => t.id !== id);
@@ -1436,6 +1480,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const clearAllTeachers = () => {
+    if (!hasAdminPermission('manageTeachers') || !hasAdminPermission('canDelete')) return;
     recordDeletedIds('teachers', teachers.map((t) => t.id));
     setTeachers([]);
     try {
@@ -1444,6 +1489,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const addNotice = (noticeData: Omit<Notice, 'id'>) => {
+    if (
+      (!hasAdminPermission('manageNotices') && !hasAdminPermission('manageBatches')) ||
+      !hasAdminPermission('canCreateAndEdit')
+    ) {
+      return;
+    }
     const newNotice: Notice = {
       ...noticeData,
       id: `notice-${Date.now()}`,
@@ -1452,12 +1503,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const updateNotice = (id: string, updates: Partial<Notice>) => {
+    if (!hasAdminPermission('manageNotices') || !hasAdminPermission('canCreateAndEdit')) return;
     setNotices((prev) =>
       prev.map((n) => (n.id === id ? { ...n, ...updates } : n))
     );
   };
 
   const deleteNotice = (id: string) => {
+    if (!hasAdminPermission('manageNotices') || !hasAdminPermission('canDelete')) return;
     recordDeletedIds('notices', [id]);
     deleteNoticeFromSupabase(id).catch(console.warn);
     setNotices((prev) => {
@@ -1470,6 +1523,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const clearAllNotices = () => {
+    if (!hasAdminPermission('manageNotices') || !hasAdminPermission('canDelete')) return;
     recordDeletedIds('notices', notices.map((n) => n.id));
     clearAllNoticesFromSupabase().catch(console.warn);
     setNotices([]);
@@ -1552,6 +1606,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const addStudyMaterial = (matData: Omit<StudyMaterial, 'id'>) => {
+    if (!hasAdminPermission('manageMaterials') || !hasAdminPermission('canCreateAndEdit')) return;
     const newMat: StudyMaterial = {
       ...matData,
       published: matData.published !== undefined ? matData.published : true,
@@ -1576,6 +1631,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const updateStudyMaterial = (id: string, updates: Partial<StudyMaterial>) => {
+    if (!hasAdminPermission('manageMaterials') || !hasAdminPermission('canCreateAndEdit')) return;
     const prevList = studyMaterialsRef.current;
     const next = prevList.map((m) => (m.id === id ? { ...m, ...updates } : m));
     const resolvedUpdatedItem = next.find((m) => m.id === id);
@@ -1610,22 +1666,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const deleteStudyMaterial = (id: string) => {
+    if (!hasAdminPermission('manageMaterials') || !hasAdminPermission('canDelete')) return;
     recordDeletedIds('studyMaterials', [id]);
     deleteStoredFile(`material:${id}`).catch(console.warn);
     deleteStudyMaterialFromSupabase(id).catch(console.warn);
     setStudyMaterials((prev) => {
       const next = prev.filter((m) => m.id !== id);
+      studyMaterialsRef.current = next;
       persistMaterialsSafely(next);
       return next;
     });
   };
 
   const clearAllStudyMaterials = () => {
+    if (!hasAdminPermission('manageMaterials') || !hasAdminPermission('canDelete')) return;
     recordDeletedIds('studyMaterials', studyMaterials.map((m) => m.id));
     studyMaterials.forEach((m) => {
       deleteStoredFile(`material:${m.id}`).catch(console.warn);
     });
     clearAllStudyMaterialsFromSupabase().catch(console.warn);
+    studyMaterialsRef.current = [];
     setStudyMaterials([]);
     try {
       localStorage.setItem(STORAGE_KEYS.MATERIALS, JSON.stringify([]));
@@ -1793,6 +1853,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const updateInquiryStatus = (id: string, status: InquiryStatus, note?: string) => {
+    if (!hasAdminPermission('manageInquiries') || !hasAdminPermission('canCreateAndEdit')) return;
     const now = new Date().toISOString();
     setInquiries((prev) =>
       prev.map((inq) => {
@@ -1820,6 +1881,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const verifyAndEnrollApplicant = (id: string, customStudentId?: string, note?: string, batchId?: string) => {
+    if (!hasAdminPermission('manageInquiries') || !hasAdminPermission('canCreateAndEdit')) return;
     const now = new Date().toISOString();
     let verifiedInquiry: AdmissionInquiry | null = null;
     let issuedId = '';
@@ -1984,6 +2046,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const addInquiryNote = (id: string, noteText: string) => {
+    if (!hasAdminPermission('manageInquiries') || !hasAdminPermission('canCreateAndEdit')) return;
     setInquiries((prev) =>
       prev.map((inq) => {
         if (inq.id === id) {
@@ -2008,6 +2071,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const deleteInquiry = async (id: string) => {
+    if (!hasAdminPermission('manageInquiries') || !hasAdminPermission('canDelete')) return;
     recordDeletedIds('inquiries', [id]);
     deleteStoredFile(`inquiry_proof:${id}`).catch(console.warn);
     setInquiries((prev) => {
@@ -2019,6 +2083,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const deleteMultipleInquiries = async (ids: string[]) => {
+    if (!hasAdminPermission('manageInquiries') || !hasAdminPermission('canDelete')) return;
     recordDeletedIds('inquiries', ids);
     ids.forEach((id) => deleteStoredFile(`inquiry_proof:${id}`).catch(console.warn));
     const idSet = new Set(ids);
@@ -2031,6 +2096,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const clearAllInquiries = async () => {
+    if (!hasAdminPermission('manageInquiries') || !hasAdminPermission('canDelete')) return;
     recordDeletedIds('inquiries', inquiries.map((i) => i.id));
     inquiries.forEach((i) => deleteStoredFile(`inquiry_proof:${i.id}`).catch(console.warn));
     setInquiries([]);
@@ -2069,6 +2135,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const exportInquiriesCSV = () => {
+    if (!hasAdminPermission('manageInquiries') || !hasAdminPermission('canExportData')) return;
     const headers = [
       'Reference Number',
       'Full Name',
@@ -2161,6 +2228,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       createdAt: now,
       updatedAt: now,
     };
+    const canQuickCreateBatch =
+      hasAdminPermission('canCreateAndEdit') &&
+      (hasAdminPermission('manageBatches') ||
+        hasAdminPermission('manageInquiries') ||
+        hasAdminPermission('manageRegisteredStudents') ||
+        hasAdminPermission('manageMaterials') ||
+        hasAdminPermission('manageNotices') ||
+        hasAdminPermission('manageMockTests'));
+    if (!canQuickCreateBatch) {
+      return newGroup;
+    }
     setStudentGroups((prev) => {
       const next = [newGroup, ...prev];
       try {
@@ -2173,6 +2251,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const updateStudentGroup = (id: string, updates: Partial<StudentGroup>) => {
+    if (!hasAdminPermission('manageBatches') || !hasAdminPermission('canCreateAndEdit')) return;
     const now = new Date().toISOString();
     let updatedTitle: string | undefined;
 
@@ -2267,6 +2346,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const deleteStudentGroup = (id: string) => {
+    if (!hasAdminPermission('manageBatches') || !hasAdminPermission('canDelete')) return;
     recordDeletedIds('studentGroups', [id]);
     deleteStudentGroupFromSupabase(id).catch(console.warn);
     setStudentGroups((prev) => {
@@ -2279,6 +2359,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const clearAllStudentGroups = () => {
+    if (!hasAdminPermission('manageBatches') || !hasAdminPermission('canDelete')) return;
     recordDeletedIds('studentGroups', studentGroups.map((g) => g.id));
     clearAllStudentGroupsFromSupabase().catch(console.warn);
     setStudentGroups([]);
@@ -2288,6 +2369,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const addMemberToGroup = (groupId: string, memberData: Omit<StudentGroupMember, 'id' | 'addedAt'>) => {
+    if (!hasAdminPermission('manageBatches') || !hasAdminPermission('canCreateAndEdit')) return;
     const now = new Date().toISOString();
     const normalizedMobile = normalizeMobileNumber(memberData.phone);
     const targetGroupMeta = studentGroups.find((g) => g.id === groupId);
@@ -2370,6 +2452,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     groupId: string,
     data: string | Array<Omit<StudentGroupMember, 'id' | 'addedAt'>>
   ): number => {
+    if (!hasAdminPermission('manageBatches') || !hasAdminPermission('canCreateAndEdit')) return 0;
     const now = new Date().toISOString();
     const targetGroup = studentGroups.find((g) => g.id === groupId);
     if (!targetGroup) return 0;
@@ -2464,6 +2547,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const importVerifiedInquiriesToGroup = (groupId: string, inquiryIds?: string[]): number => {
+    if (!hasAdminPermission('manageBatches') || !hasAdminPermission('canCreateAndEdit')) return 0;
     const now = new Date().toISOString();
     const targetGroup = studentGroups.find((g) => g.id === groupId);
     if (!targetGroup) return 0;
@@ -2583,6 +2667,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const removeMemberFromGroup = (groupId: string, memberId: string) => {
+    if (!hasAdminPermission('manageBatches') || !hasAdminPermission('canCreateAndEdit')) return;
     const now = new Date().toISOString();
     const sourceGroup = studentGroups.find((g) => g.id === groupId);
     const removedMember = sourceGroup?.members.find((m) => m.id === memberId);
@@ -2653,6 +2738,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     batchId: string,
     options?: { replaceOtherCourseBatches?: boolean }
   ) => {
+    if (
+      (!hasAdminPermission('manageInquiries') && !hasAdminPermission('manageBatches')) ||
+      !hasAdminPermission('canCreateAndEdit')
+    ) {
+      return;
+    }
     const now = new Date().toISOString();
     const targetInquiry = inquiries.find((i) => i.id === inquiryId);
     if (!targetInquiry) return;
@@ -2818,6 +2909,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const assignMockRegistrationBatch = (regId: string, batchId: string) => {
+    if (
+      (!hasAdminPermission('manageRegisteredStudents') &&
+        !hasAdminPermission('manageBatches') &&
+        !hasAdminPermission('manageMockTests')) ||
+      !hasAdminPermission('canCreateAndEdit')
+    ) {
+      return;
+    }
     const now = new Date().toISOString();
     const targetReg = mockTestRegistrations.find((r) => r.id === regId);
     if (!targetReg) return;
@@ -2957,6 +3056,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const moveMemberToBatch = (fromGroupId: string, memberId: string, toGroupId: string) => {
+    if (!hasAdminPermission('manageBatches') || !hasAdminPermission('canCreateAndEdit')) return;
     if (!toGroupId || fromGroupId === toGroupId) return;
     const now = new Date().toISOString();
     const sourceGroup = studentGroups.find((g) => g.id === fromGroupId);
@@ -3070,6 +3170,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       groupTitle?: string;
     }
   ) => {
+    if (!hasAdminPermission('manageBatches') || !hasAdminPermission('canCreateAndEdit')) return;
     const now = new Date().toISOString();
     const targetGroup = studentGroups.find((x) => x.id === groupId);
     const newBroadcast: StudentNoticeBroadcast = {
@@ -3112,6 +3213,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const deleteGroupBroadcast = (groupId: string, broadcastId: string) => {
+    if (!hasAdminPermission('manageBatches') || !hasAdminPermission('canDelete')) return;
     setStudentGroups((prev) =>
       prev.map((g) =>
         g.id === groupId
@@ -3213,6 +3315,49 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
   };
 
+  // Sync active co-admin permissions live when adminAccounts refreshes from cloud or is edited
+  useEffect(() => {
+    if (!currentUser || currentUser.role !== 'admin' || currentUser.id === 'admin-1' || currentUser.isRootAdmin) {
+      return;
+    }
+    const matched = adminAccounts.find((a) => a.id === currentUser.id);
+    if (!matched) {
+      if (adminAccounts.length > 0 && getDeletedIdsSet('admins').has(currentUser.id)) {
+        setCurrentUser(null);
+        try {
+          localStorage.removeItem(STORAGE_KEYS.AUTH);
+        } catch {}
+      }
+      return;
+    }
+    if (!matched.active) {
+      setCurrentUser(null);
+      try {
+        localStorage.removeItem(STORAGE_KEYS.AUTH);
+      } catch {}
+      return;
+    }
+    const nextPerms = resolveAdminAccountPermissions(matched);
+    if (
+      JSON.stringify(currentUser.permissions || {}) !== JSON.stringify(nextPerms) ||
+      currentUser.name !== matched.name ||
+      currentUser.email !== matched.email
+    ) {
+      const refreshedProfile: UserProfile = {
+        ...currentUser,
+        name: matched.name,
+        email: matched.email,
+        phone: matched.phone,
+        isRootAdmin: false,
+        permissions: nextPerms,
+      };
+      setCurrentUser(refreshedProfile);
+      try {
+        localStorage.setItem(STORAGE_KEYS.AUTH, JSON.stringify(refreshedProfile));
+      } catch {}
+    }
+  }, [adminAccounts, currentUser]);
+
   const loginAsAdmin = async (password?: string, identifier?: string): Promise<boolean> => {
     const cleanPass = (password || '').trim();
     if (!cleanPass) {
@@ -3235,6 +3380,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         email: 'admin@shikshyalaya.edu.np',
         name: 'Primary Super Admin',
         role: 'admin',
+        isRootAdmin: true,
+        permissions: { ...FULL_ADMIN_PERMISSIONS },
       };
       setCurrentUser(adminUser);
       try {
@@ -3280,6 +3427,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       name: matchedAdmin.name,
       phone: matchedAdmin.phone,
       role: 'admin',
+      isRootAdmin: false,
+      permissions: resolveAdminAccountPermissions(matchedAdmin),
     };
     setCurrentUser(adminUser);
     try {
@@ -3297,7 +3446,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     designation?: string;
     password: string;
     active?: boolean;
+    permissions?: Partial<AdminPermissions>;
   }): Promise<{ success: boolean; error?: string; account?: AdminAccount }> => {
+    if (!hasAdminPermission('manageAdmins')) {
+      return {
+        success: false,
+        error: 'Permission denied: You do not have permission to create administrator accounts.',
+      };
+    }
+
     const cleanName = data.name.trim();
     const cleanUsername = data.username.trim().toLowerCase().replace(/\s+/g, '');
     const cleanEmail = data.email.trim().toLowerCase();
@@ -3340,6 +3497,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       };
     }
 
+    const resolvedPermissions = resolveAdminAccountPermissions({
+      permissions: data.permissions ?? DEFAULT_NEW_ADMIN_PERMISSIONS,
+    });
+
     const { salt, hash } = await hashPassword(cleanPass);
     const now = new Date().toISOString();
     const newAccount: AdminAccount = {
@@ -3351,6 +3512,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       designation: cleanDesignation || 'Co-Administrator',
       role: 'admin',
       active: data.active !== undefined ? data.active : true,
+      permissions: resolvedPermissions,
       passwordSalt: salt,
       passwordHash: hash,
       createdAt: now,
@@ -3377,8 +3539,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       designation?: string;
       active?: boolean;
       newPassword?: string;
+      permissions?: Partial<AdminPermissions>;
     }
   ): Promise<{ success: boolean; error?: string }> => {
+    if (!hasAdminPermission('manageAdmins')) {
+      return {
+        success: false,
+        error: 'Permission denied: You do not have permission to modify administrator accounts.',
+      };
+    }
+
     const target = adminAccounts.find((a) => a.id === id);
     if (!target) {
       return { success: false, error: 'Administrator account not found.' };
@@ -3448,6 +3618,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       passwordHash = hashed.hash;
     }
 
+    const updatedPermissions =
+      updates.permissions !== undefined
+        ? resolveAdminAccountPermissions({ permissions: updates.permissions })
+        : resolveAdminAccountPermissions(target);
+
     const updatedAccount: AdminAccount = {
       ...target,
       name: cleanName,
@@ -3456,6 +3631,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       phone: cleanPhone || undefined,
       designation: cleanDesignation || undefined,
       active: updates.active !== undefined ? updates.active : target.active,
+      permissions: updatedPermissions,
       passwordSalt,
       passwordHash,
       updatedAt: new Date().toISOString(),
@@ -3475,6 +3651,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         name: updatedAccount.name,
         phone: updatedAccount.phone,
         role: 'admin',
+        isRootAdmin: false,
+        permissions: updatedPermissions,
       };
       setCurrentUser(refreshedProfile);
       try {
@@ -3488,6 +3666,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const deleteAdminAccount = async (
     id: string
   ): Promise<{ success: boolean; error?: string }> => {
+    if (!hasAdminPermission('manageAdmins')) {
+      return {
+        success: false,
+        error: 'Permission denied: You do not have permission to delete administrator accounts.',
+      };
+    }
     if (currentUser?.id === id) {
       return {
         success: false,
@@ -4186,6 +4370,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const updateMockTestRegistrationStatus = (id: string, status: MockTestRegistration['status']) => {
+    if (
+      (!hasAdminPermission('manageRegisteredStudents') && !hasAdminPermission('manageMockTests')) ||
+      !hasAdminPermission('canCreateAndEdit')
+    ) {
+      return;
+    }
     setMockTestRegistrations((prev) => {
       const next = prev.map((r) => (r.id === id ? { ...r, status } : r));
       const target = next.find((r) => r.id === id);
@@ -4200,6 +4390,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const deleteMockTestRegistration = (id: string) => {
+    if (
+      (!hasAdminPermission('manageRegisteredStudents') && !hasAdminPermission('manageMockTests')) ||
+      !hasAdminPermission('canDelete')
+    ) {
+      return;
+    }
     recordDeletedIds('mockRegistrations', [id]);
     setMockTestRegistrations((prev) => {
       const next = prev.filter((r) => r.id !== id);
@@ -4212,6 +4408,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const clearAllMockTestRegistrations = () => {
+    if (
+      (!hasAdminPermission('manageRegisteredStudents') && !hasAdminPermission('manageMockTests')) ||
+      !hasAdminPermission('canDelete')
+    ) {
+      return;
+    }
     recordDeletedIds('mockRegistrations', mockTestRegistrations.map((r) => r.id));
     setMockTestRegistrations([]);
     try {
@@ -4310,11 +4512,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     };
+    if (!hasAdminPermission('manageMockTests') || !hasAdminPermission('canCreateAndEdit')) {
+      return newTest;
+    }
     setMockTests((prev) => [newTest, ...prev]);
     return newTest;
   };
 
   const updateMockTest = (id: string, updates: Partial<MockTest>) => {
+    if (!hasAdminPermission('manageMockTests') || !hasAdminPermission('canCreateAndEdit')) return;
     setMockTests((prev) =>
       prev.map((t) =>
         t.id === id
@@ -4336,6 +4542,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const deleteMockTest = (id: string) => {
+    if (!hasAdminPermission('manageMockTests') || !hasAdminPermission('canDelete')) return;
     recordDeletedIds('mockTests', [id]);
     const removedSubs = mockTestSubmissions.filter((s) => s.mockTestId === id).map((s) => s.id);
     recordDeletedIds('mockSubmissions', removedSubs);
@@ -4357,6 +4564,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const clearAllMockTests = () => {
+    if (!hasAdminPermission('manageMockTests') || !hasAdminPermission('canDelete')) return;
     recordDeletedIds('mockTests', mockTests.map((t) => t.id));
     clearAllMockTestsFromSupabase().catch(console.warn);
     setMockTests([]);
@@ -4366,6 +4574,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const deleteMockTestSubmission = (id: string) => {
+    if (!hasAdminPermission('manageMockTests') || !hasAdminPermission('canDelete')) return;
     recordDeletedIds('mockSubmissions', [id]);
     deleteMockSubmissionFromSupabase(id).catch(console.warn);
     setMockTestSubmissions((prev) => {
@@ -4378,6 +4587,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const clearAllMockTestSubmissions = () => {
+    if (!hasAdminPermission('manageMockTests') || !hasAdminPermission('canDelete')) return;
     recordDeletedIds('mockSubmissions', mockTestSubmissions.map((s) => s.id));
     clearAllMockSubmissionsFromSupabase().catch(console.warn);
     setMockTestSubmissions([]);
@@ -4387,6 +4597,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const togglePublishMockTest = (id: string) => {
+    if (!hasAdminPermission('manageMockTests') || !hasAdminPermission('canCreateAndEdit')) return;
     setMockTests((prev) =>
       prev.map((t) => (t.id === id ? { ...t, published: !t.published, updatedAt: new Date().toISOString() } : t))
     );
@@ -4396,6 +4607,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     id: string,
     options?: { scheduledStartTime?: string; durationMinutes?: number; uploadGraceMinutes?: number }
   ) => {
+    if (!hasAdminPermission('manageMockTests') || !hasAdminPermission('canCreateAndEdit')) return;
     const now = new Date().toISOString();
     const isScheduledFuture = Boolean(
       options?.scheduledStartTime && new Date(options.scheduledStartTime).getTime() > Date.now()
@@ -4448,6 +4660,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const extendMockExamTimer = (id: string, extraMinutes: number, reason?: string) => {
+    if (!hasAdminPermission('manageMockTests') || !hasAdminPermission('canCreateAndEdit')) return;
     const now = new Date().toISOString();
     setMockTests((prev) => {
       const next = prev.map((t) => {
@@ -4493,6 +4706,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const concludeMockExamTimer = (id: string) => {
+    if (!hasAdminPermission('manageMockTests') || !hasAdminPermission('canCreateAndEdit')) return;
     const now = new Date().toISOString();
     setMockTests((prev) => {
       const next = prev.map((t) => {
@@ -4531,6 +4745,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const resetMockExamTimer = (id: string) => {
+    if (!hasAdminPermission('manageMockTests') || !hasAdminPermission('canCreateAndEdit')) return;
     const now = new Date().toISOString();
     setMockTests((prev) => {
       const next = prev.map((t) => {
@@ -4601,6 +4816,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       evaluatedPaperName?: string;
     }
   ) => {
+    if (!hasAdminPermission('manageMockTests') || !hasAdminPermission('canCreateAndEdit')) return;
     setMockTestSubmissions((prev) =>
       prev.map((s) => {
         if (s.id === submissionId) {
@@ -4637,6 +4853,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     evaluatedPaperUrl?: string;
     evaluatedPaperName?: string;
   }): { success: boolean; message: string } => {
+    if (!hasAdminPermission('manageMockTests') || !hasAdminPermission('canCreateAndEdit')) {
+      return { success: false, message: 'Permission denied: Mock Test editing access is required.' };
+    }
     const targetTest = mockTests.find((t) => t.id === resultData.mockTestId);
     const existingIndex = mockTestSubmissions.findIndex(
       (s) =>
@@ -4788,6 +5007,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         refreshMockRegistrations,
         currentUser,
         adminAccounts,
+        hasAdminPermission,
         isAdminAccountIdentifier,
         loginAsAdmin,
         addAdminAccount,

@@ -223,6 +223,8 @@ export interface UserProfile {
   name: string;
   phone?: string;
   role: 'admin' | 'student' | 'teacher';
+  isRootAdmin?: boolean;
+  permissions?: AdminPermissions;
   studentId?: string;
   enrolledCourseSlugs?: string[];
   enrolledSubjects?: string[];
@@ -392,6 +394,24 @@ export interface MockTestRegistration {
   updatedAt?: string;
 }
 
+export type AdminPermissionKey =
+  | 'manageInquiries'
+  | 'manageRegisteredStudents'
+  | 'manageBatches'
+  | 'manageMaterials'
+  | 'manageMockTests'
+  | 'manageNotices'
+  | 'manageCourses'
+  | 'manageTeachers'
+  | 'manageSettings'
+  | 'manageDatabase'
+  | 'manageAdmins'
+  | 'canCreateAndEdit'
+  | 'canDelete'
+  | 'canExportData';
+
+export type AdminPermissions = Record<AdminPermissionKey, boolean>;
+
 export interface AdminAccount {
   id: string;
   name: string;
@@ -401,9 +421,11 @@ export interface AdminAccount {
   designation?: string;
   role: 'admin';
   active: boolean;
+  permissions?: Partial<AdminPermissions>;
   passwordSalt: string;
   passwordHash: string;
   createdAt: string;
   updatedAt: string;
   createdBy?: string;
 }
+

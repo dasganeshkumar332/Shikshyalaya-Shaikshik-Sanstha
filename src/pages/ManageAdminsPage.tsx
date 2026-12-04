@@ -22,12 +22,19 @@ import {
   UserCheck,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { AdminAccount } from '../types';
+import { AdminAccount, AdminPermissions } from '../types';
+import {
+  DEFAULT_NEW_ADMIN_PERMISSIONS,
+  resolveAdminAccountPermissions,
+  summarizeAccountPermissions,
+} from '../utils/adminPermissions';
+import { AdminPermissionsEditor } from '../components/admin/AdminPermissionsEditor';
 
 export const ManageAdminsPage: React.FC = () => {
   const {
     currentUser,
     loginAsAdmin,
+    hasAdminPermission,
     adminAccounts,
     addAdminAccount,
     updateAdminAccount,
@@ -50,6 +57,9 @@ export const ManageAdminsPage: React.FC = () => {
   const [designation, setDesignation] = useState('Co-Administrator');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [createPermissions, setCreatePermissions] = useState<AdminPermissions>({
+    ...DEFAULT_NEW_ADMIN_PERMISSIONS,
+  });
   const [isSaving, setIsSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
@@ -65,6 +75,9 @@ export const ManageAdminsPage: React.FC = () => {
   const [editNewPassword, setEditNewPassword] = useState('');
   const [showEditPassword, setShowEditPassword] = useState(false);
   const [editActive, setEditActive] = useState(true);
+  const [editPermissions, setEditPermissions] = useState<AdminPermissions>({
+    ...DEFAULT_NEW_ADMIN_PERMISSIONS,
+  });
   const [editError, setEditError] = useState<string | null>(null);
   const [isUpdating, setIsUpdating] = useState(false);
 
@@ -154,6 +167,29 @@ export const ManageAdminsPage: React.FC = () => {
     );
   }
 
+  if (!hasAdminPermission('manageAdmins')) {
+    return (
+      <div className="py-16 px-4 sm:px-6">
+        <div className="max-w-lg mx-auto bg-white rounded-3xl border border-slate-200 shadow-xl p-8 text-center space-y-4">
+          <div className="w-14 h-14 rounded-2xl bg-amber-100 text-amber-800 flex items-center justify-center mx-auto">
+            <Lock className="w-7 h-7" />
+          </div>
+          <h2 className="text-xl font-bold text-[#12315A]">Admin Team Permission Required</h2>
+          <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+            Signed in as <strong>{currentUser.name}</strong>. Only the Primary Super Admin or administrators granted the <strong>Admin Team &amp; Permissions</strong> access right can add, edit, or restrict other administrators.
+          </p>
+          <Link
+            to="/admin"
+            className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl text-xs font-bold bg-[#12315A] text-white hover:bg-blue-900 shadow-sm"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            <span>Return to Your Admin Dashboard</span>
+          </Link>
+        </div>
+      </div>
+    );
+  }
+
   const handleCreateAdmin = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
@@ -167,13 +203,14 @@ export const ManageAdminsPage: React.FC = () => {
         designation,
         password,
         active: true,
+        permissions: createPermissions,
       });
       if (!res.success) {
         setFormError(res.error || 'Could not create admin account.');
         return;
       }
       setToast(
-        `Added full-access admin "${name.trim()}" (Username: ${username.trim().toLowerCase()}). They can sign in immediately with full upload, edit, and delete permissions.`
+        `Added admin "${name.trim()}" (Username: ${username.trim().toLowerCase()}) with your chosen permissions.`
       );
       setName('');
       setUsername('');
@@ -181,6 +218,7 @@ export const ManageAdminsPage: React.FC = () => {
       setPhone('');
       setDesignation('Co-Administrator');
       setPassword('');
+      setCreatePermissions({ ...DEFAULT_NEW_ADMIN_PERMISSIONS });
       setTimeout(() => setToast(null), 6000);
     } finally {
       setIsSaving(false);
@@ -197,6 +235,7 @@ export const ManageAdminsPage: React.FC = () => {
     setEditNewPassword('');
     setShowEditPassword(false);
     setEditActive(acc.active);
+    setEditPermissions(resolveAdminAccountPermissions(acc));
     setEditError(null);
   };
 
@@ -214,12 +253,13 @@ export const ManageAdminsPage: React.FC = () => {
         designation: editDesignation,
         active: editActive,
         newPassword: editNewPassword || undefined,
+        permissions: editPermissions,
       });
       if (!res.success) {
         setEditError(res.error || 'Failed to update admin account.');
         return;
       }
-      setToast(`Updated administrator details for ${editName.trim()}.`);
+      setToast(`Updated administrator details & permissions for ${editName.trim()}.`);
       setEditingAdmin(null);
       setTimeout(() => setToast(null), 5000);
     } finally {
@@ -236,9 +276,9 @@ export const ManageAdminsPage: React.FC = () => {
             <ShieldCheck className="w-7 h-7" />
           </div>
           <div>
-            <h1 className="text-xl font-bold">Manage Multiple Full-Access Admins</h1>
+            <h1 className="text-xl font-bold">Manage Administrators &amp; Custom Permissions</h1>
             <p className="text-xs text-blue-200 mt-0.5">
-              Signed in as <strong>{currentUser.name}</strong> • Every active admin can upload, edit &amp; delete anything on the site.
+              Signed in as <strong>{currentUser.name}</strong> • Choose exactly what each co-admin can or cannot access and do.
             </p>
           </div>
         </div>
@@ -295,9 +335,9 @@ export const ManageAdminsPage: React.FC = () => {
             <UserPlus className="w-5 h-5" />
           </div>
           <div>
-            <h2 className="text-base font-black text-[#12315A]">Add New Full-Access Administrator</h2>
+            <h2 className="text-base font-black text-[#12315A]">Add New Administrator &amp; Choose Permissions</h2>
             <p className="text-xs text-slate-500">
-              Create login credentials for another admin. They get full rights to upload, edit, evaluate, and delete everything.
+              Create login credentials and select exactly which sections and actions (upload, edit, delete, export) this admin is allowed to perform.
             </p>
           </div>
         </div>
@@ -397,6 +437,13 @@ export const ManageAdminsPage: React.FC = () => {
             </div>
           </div>
 
+          <div className="sm:col-span-2 lg:col-span-3 pt-1">
+            <AdminPermissionsEditor
+              value={createPermissions}
+              onChange={setCreatePermissions}
+            />
+          </div>
+
           <div className="sm:col-span-2 lg:col-span-3 flex items-center justify-end pt-1">
             <button
               type="submit"
@@ -404,7 +451,7 @@ export const ManageAdminsPage: React.FC = () => {
               className="px-6 py-2.5 rounded-xl font-bold text-white bg-[#12315A] hover:bg-blue-900 shadow-md flex items-center gap-2 cursor-pointer disabled:opacity-60"
             >
               <UserPlus className="w-4 h-4 text-amber-400" />
-              <span>{isSaving ? 'Creating Admin...' : 'Create Full-Access Admin Account'}</span>
+              <span>{isSaving ? 'Creating Admin...' : 'Create Admin Account with Permissions'}</span>
             </button>
           </div>
         </form>
@@ -449,6 +496,7 @@ export const ManageAdminsPage: React.FC = () => {
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {adminAccounts.map((acc) => {
               const isSelf = currentUser.id === acc.id;
+              const permSummary = summarizeAccountPermissions(acc);
               return (
                 <div
                   key={acc.id}
@@ -472,7 +520,10 @@ export const ManageAdminsPage: React.FC = () => {
                         </span>
                       </div>
                       <p className="text-blue-700 font-semibold mt-0.5">
-                        {acc.designation || 'Co-Administrator'} • Full Access
+                        {acc.designation || 'Co-Administrator'} •{' '}
+                        {permSummary.isFullAccess
+                          ? 'Full Access'
+                          : `${permSummary.allowedLabels.length} Allowed / ${permSummary.restrictedLabels.length} Restricted`}
                       </p>
                     </div>
                   </div>
@@ -491,6 +542,35 @@ export const ManageAdminsPage: React.FC = () => {
                     )}
                   </div>
 
+                  <div className="space-y-1.5 text-[11px]">
+                    <div className="flex flex-wrap gap-1">
+                      {permSummary.isFullAccess ? (
+                        <span className="px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 font-bold">
+                          All Sections &amp; Actions Allowed
+                        </span>
+                      ) : permSummary.allowedLabels.length === 0 ? (
+                        <span className="px-2 py-0.5 rounded-md bg-rose-100 text-rose-800 font-bold">
+                          No sections enabled (Overview only)
+                        </span>
+                      ) : (
+                        permSummary.allowedLabels.map((lbl) => (
+                          <span
+                            key={lbl}
+                            className="px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-800 border border-emerald-200 font-semibold"
+                          >
+                            ✓ {lbl}
+                          </span>
+                        ))
+                      )}
+                    </div>
+                    {permSummary.restrictedLabels.length > 0 && (
+                      <p className="text-[10px] text-slate-500">
+                        <strong className="text-rose-700">Cannot access:</strong>{' '}
+                        {permSummary.restrictedLabels.join(', ')}
+                      </p>
+                    )}
+                  </div>
+
                   <div className="flex items-center justify-end gap-2 flex-wrap">
                     <button
                       type="button"
@@ -498,7 +578,7 @@ export const ManageAdminsPage: React.FC = () => {
                       className="px-3 py-1.5 rounded-xl bg-blue-50 text-blue-700 hover:bg-blue-100 font-bold flex items-center gap-1 cursor-pointer"
                     >
                       <Edit2 className="w-3.5 h-3.5" />
-                      <span>Edit / Password</span>
+                      <span>Edit Permissions / Password</span>
                     </button>
                     <button
                       type="button"
@@ -539,9 +619,9 @@ export const ManageAdminsPage: React.FC = () => {
             if (e.target === e.currentTarget) setEditingAdmin(null);
           }}
         >
-          <div className="bg-white rounded-3xl max-w-lg w-full p-6 shadow-2xl border border-slate-200 space-y-4 text-xs sm:text-sm">
+          <div className="bg-white rounded-3xl max-w-2xl w-full p-6 shadow-2xl border border-slate-200 space-y-4 text-xs sm:text-sm max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <h3 className="font-bold text-base text-[#12315A]">Edit Administrator</h3>
+              <h3 className="font-bold text-base text-[#12315A]">Edit Administrator &amp; Permissions</h3>
               <button
                 type="button"
                 onClick={() => setEditingAdmin(null)}
@@ -639,8 +719,13 @@ export const ManageAdminsPage: React.FC = () => {
                   disabled={currentUser.id === editingAdmin.id}
                   onChange={(e) => setEditActive(e.target.checked)}
                 />
-                <span>Active Full-Access Administrator</span>
+                <span>Active Administrator Account</span>
               </label>
+
+              <AdminPermissionsEditor
+                value={editPermissions}
+                onChange={setEditPermissions}
+              />
 
               <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
                 <button
